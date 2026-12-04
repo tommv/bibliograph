@@ -231,3 +231,135 @@ export function getHeatmap(inputGraph: Graph, settings: Settings): string {
 
   return canvas.toDataURL();
 }
+
+export interface HeatmapLayer {
+  canvas: HTMLCanvasElement;
+  bounds: {
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+  };
+}
+
+/**
+ * Pre-renders a quantized grayscale heatmap of `refs` nodes onto an offscreen canvas
+ * in graph coordinate space, so it can be drawn behind Sigma via `graphToViewport`
+ * with exact alignment at 60fps during pan and zoom.
+ */
+export function renderHeatmapLayer(
+  graph: Graph,
+  {
+    maxDimension = 1536,
+    quantizationColors = 9,
+    min255Color = 255,
+    max255Color = 170,
+    spreadRadiusRatio = 0.03,
+  }: {
+    maxDimension?: number;
+    quantizationColors?: number;
+    min255Color?: number;
+    max255Color?: number;
+    spreadRadiusRatio?: number;
+  } = {},
+): HeatmapLayer | null {
+  const refPoints: { x: number; y: number }[] = [];
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+
+  graph.forEachNode((_, attrs) => {
+    if (
+      attrs.dataType === "refs" &&
+      typeof attrs.x === "number" &&
+      typeof attrs.y === "number" &&
+      isFinite(attrs.x) &&
+      isFinite(attrs.y)
+    ) {
+      refPoints.push({ x: attrs.x, y: attrs.y });
+      if (attrs.x < minX) minX = attrs.x;
+      if (attrs.x > maxX) maxX = attrs.x;
+      if (attrs.y < minY) minY = attrs.y;
+      if (attrs.y > maxY) maxY = attrs.y;
+    }
+  });
+
+  if (refPoints.length === 0) return null;
+
+  const rawSpan = Math.max(maxX - minX, maxY - minY) || 1;
+  const spreadRadiusGraph = rawSpan * spreadRadiusRatio;
+  const bounds = {
+    minX: minX - spreadRadiusGraph,
+    maxX: maxX + spreadRadiusGraph,
+    minY: minY - spreadRadiusGraph,
+    maxY: maxY + spreadRadiusGraph,
+  };
+
+  const boundsWidth = bounds.maxX - bounds.minX;
+  const boundsHeight = bounds.maxY - bounds.minY;
+  const scale = maxDimension / Math.max(boundsWidth, boundsHeight);
+  const width = Math.max(1, Math.round(boundsWidth * scale));
+  const height = Math.max(1, Math.round(boundsHeight * scale));
+  const spreadRadiusPx = Math.max(1, spreadRadiusGraph * scale);
+
+  const pixelValues = new Float32Array(width * height);
+  const rCeil = Math.ceil(spreadRadiusPx);
+  const rSq = spreadRadiusPx * spreadRadiusPx;
+
+  for (let p = 0; p < refPoints.length; p++) {
+    const cx = ((refPoints[p].x - bounds.minX) / boundsWidth) * width;
+    const cy = ((bounds.maxY - refPoints[p].y) / boundsHeight) * height;
+    const xStart = Math.max(0, Math.floor(cx - rCeil));
+    const xEnd = Math.min(width - 1, Math.ceil(cx + rCeil));
+    const yStart = Math.max(0, Math.floor(cy - rCeil));
+    const yEnd = Math.min(height - 1, Math.ceil(cy + rCeil));
+
+    for (let y = yStart; y <= yEnd; y++) {
+      const dy = cy - y;
+      const dySq = dy * dy;
+      const rowOffset = y * width;
+      for (let x = xStart; x <= xEnd; x++) {
+        const dx = cx - x;
+        const dSq = dx * dx + dySq;
+        if (dSq < rSq) {
+          pixelValues[rowOffset + x] += 1 - Math.sqrt(dSq) / spreadRadiusPx;
+        }
+      }
+    }
+  }
+
+  let maxValue = 0;
+  for (let i = 0; i < pixelValues.length; i++) {
+    if (pixelValues[i] > maxValue) maxValue = pixelValues[i];
+  }
+  if (maxValue <= 0) return null;
+
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+
+  const imageData = ctx.createImageData(width, height);
+  const pixels = imageData.data;
+  const steps = Math.max(1, quantizationColors - 1);
+
+  for (let i = 0; i < pixelValues.length; i++) {
+    const raw = pixelValues[i] / maxValue;
+    const value = Math.round(steps * raw) / steps;
+    const idx = i * 4;
+    if (value <= 0) {
+      pixels[idx + 3] = 0;
+    } else {
+      const shade = Math.round((max255Color - min255Color) * value + min255Color);
+      pixels[idx] = shade;
+      pixels[idx + 1] = shade;
+      pixels[idx + 2] = shade;
+      pixels[idx + 3] = 255;
+    }
+  }
+
+  ctx.putImageData(imageData, 0, 0);
+  return { canvas, bounds };
+}

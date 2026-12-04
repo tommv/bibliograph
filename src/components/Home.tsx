@@ -1,14 +1,17 @@
 import React, { FC, useMemo, useState } from "react";
 
 import { fetchFiles, fetchQuery } from "../lib/api";
-import { CustomFieldTypes, RichWork } from "../lib/types";
+import { CustomFieldTypes, DataSource, RichWork } from "../lib/types";
 import { useLocalStorage } from "../lib/useLocalStorage";
 import "./Home.css";
 
 const STORAGE_LAST_QUERY_KEY = "lastQueryKey";
 
 const Home: FC<{
-  onSubmit(promise: Promise<{ works: RichWork[]; customFields: CustomFieldTypes }>): void;
+  onSubmit(
+    promise: Promise<{ works: RichWork[]; customFields: CustomFieldTypes; oql?: string }>,
+    source?: DataSource,
+  ): void;
 }> = ({ onSubmit }) => {
   const [initialQueryURL, setInitialQueryURL] = useLocalStorage(STORAGE_LAST_QUERY_KEY);
   const [queryURL, setQueryURL] = useState<string | null | undefined>(initialQueryURL);
@@ -99,10 +102,10 @@ const Home: FC<{
           disabled={!files.length && !queryURL}
           onClick={() => {
             if (files.length) {
-              onSubmit(fetchFiles(files));
+              onSubmit(fetchFiles(files), { type: "files", value: files.map((f) => f.name).join(", ") });
             } else if (queryURL) {
               setInitialQueryURL(queryURL);
-              onSubmit(fetchQuery(queryURL));
+              onSubmit(fetchQuery(queryURL), { type: "openAlex", value: queryURL });
             }
           }}
         >

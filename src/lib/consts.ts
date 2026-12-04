@@ -1,3 +1,4 @@
+import { ForceAtlas2Settings } from "graphology-layout-forceatlas2";
 import { isNil } from "lodash";
 
 import { FieldID, RichWork, Work } from "./types";
@@ -154,3 +155,16 @@ export const FIELDS_META: Record<
 
 // list of extra color to be used for custom fields
 export const DEFAULT_METADATA_COLOR = ["#bda458", "#753ec7", "#70c474", "#a24a42", "#465536", "#51355e"];
+
+// ForceAtlas2 setting overrides applied on top of forceAtlas2.inferSettings(...)
+export const FA2_REFS_SETTINGS_OVERRIDES: ForceAtlas2Settings = {
+  linLogMode: true,
+  scalingRatio: 0.0000001,
+  gravity: 0,
+};
+
+export const FA2_OTHER_NODES_SETTINGS_OVERRIDES: ForceAtlas2Settings = {
+  linLogMode: true,
+  scalingRatio: 0.00000006,
+  gravity: 0,
+};

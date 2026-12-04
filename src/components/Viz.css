@@ -11,10 +11,14 @@
 .Viz .features {
   margin: 30px 30px 0;
   display: flex;
+  align-items: center;
+  flex-wrap: wrap;
 }
+
 .Viz .features > *:not(:last-child) {
   margin-right: 0.5em;
 }
+
 .Viz .features .right {
   margin-left: auto;
 }
@@ -26,11 +30,22 @@
   border: 1px solid #bdbdbd;
   box-sizing: border-box;
 }
+
+.Viz .heatmap-canvas {
+  width: 100%;
+  height: 100%;
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  margin: 0;
+}
+
 .Viz .sigma-container {
   width: 100%;
   height: 100%;
   position: absolute;
 }
+
 .Viz .sigma-container canvas {
   margin: 0;
 }
@@ -43,14 +58,17 @@
   flex-direction: column;
   margin: 0;
 }
+
 .Viz .controls > * {
   margin: 0 0 10px;
   z-index: 1;
 }
+
 .Viz .controls .btn-wrapper {
   background: white;
   font-size: 1.6em;
 }
+
 .Viz .controls .btn {
   padding: 0.8em;
   width: 3em;
@@ -58,17 +76,60 @@
   text-align: center;
 }
 
+.Viz .footer {
+  margin: 0 30px 30px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.5em;
+  flex-wrap: wrap;
+}
+
+.Viz .label-density-control {
+  display: flex;
+  align-items: center;
+  gap: 0.6em;
+  white-space: nowrap;
+}
+
+.Viz .label-density-control input[type="range"] {
+  width: 180px;
+  cursor: pointer;
+}
+
+.Viz .label-density-control .label-density-value {
+  min-width: 2.5em;
+  text-align: right;
+}
+
 .Viz .caption {
   text-align: right;
-  margin: 0 30px 30px;
+  margin-left: auto;
 }
+
 .Viz .caption > span {
   margin-left: 1em;
 }
+
+.Viz .caption .caption-item {
+  cursor: pointer;
+  user-select: none;
+}
+
+.Viz .caption .caption-item.is-hidden {
+  opacity: 0.3;
+}
+
 .Viz .caption .color-disc {
   display: inline-block;
   height: 1em;
   width: 1em;
   border-radius: 1em;
   vertical-align: sub;
+}
+
+.Viz .caption .caption-hint {
+  font-size: 0.8em;
+  margin-top: 0.25em;
+  text-align: right;
 }
