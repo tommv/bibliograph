@@ -9,7 +9,7 @@ import { indexWorks } from "../lib/data";
 import { getDefaultFilters, getFilteredGraph } from "../lib/filters";
 import { aggregateFieldIndices } from "../lib/getAggregations";
 import { prepareGraph } from "../lib/prepareGraph";
-import { Aggregations, CustomFieldTypes, FieldIndices, FiltersType, RichWork } from "../lib/types";
+import { Aggregations, CustomFieldTypes, DataSource, FieldIndices, FiltersType, RichWork } from "../lib/types";
 import { useQuery } from "../lib/useQuery";
 import "./App.css";
 import Filters from "./Filters";
@@ -26,6 +26,8 @@ const App: FC = () => {
     indices: FieldIndices;
     aggregations: Aggregations;
     filters: FiltersType;
+    source?: DataSource;
+    extractedAt: Date;
   } | null>(null);
   const [filteredGraph, setFilteredGraph] = useState<Graph | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(false);
@@ -33,11 +35,15 @@ const App: FC = () => {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const prepareData = useCallback(
-    async (promise: Promise<{ works: RichWork[]; customFields: CustomFieldTypes }>) => {
+    async (
+      promise: Promise<{ works: RichWork[]; customFields: CustomFieldTypes; oql?: string }>,
+      source?: DataSource,
+    ) => {
       setIsLoading(true);
       try {
         setLoaderMessage("Downloading data");
-        const { works, customFields } = await promise;
+        const { works, customFields, oql } = await promise;
+        const extractedAt = new Date();
         setLoaderMessage("Indexing data");
         const indices = await indexWorks(works);
         const aggregations = aggregateFieldIndices(indices, works, customFields);
@@ -48,6 +54,8 @@ const App: FC = () => {
           indices,
           aggregations,
           filters: getDefaultFilters(aggregations),
+          source: source ? { ...source, oql: oql || source.oql } : undefined,
+          extractedAt,
         });
       } catch (e) {
         setErrorMessage(e + "");
@@ -76,11 +84,11 @@ const App: FC = () => {
 
   useEffect(() => {
     if (!data && csvFile) {
-      prepareData(fetchFiles([{ path: csvFile, extension: "csv" }]));
+      prepareData(fetchFiles([{ path: csvFile, extension: "csv" }]), { type: "files", value: csvFile });
     } else if (!data && jsonFile) {
-      prepareData(fetchFiles([{ path: jsonFile, extension: "json" }]));
+      prepareData(fetchFiles([{ path: jsonFile, extension: "json" }]), { type: "files", value: jsonFile });
     } else if (!data && openAlexQuery) {
-      prepareData(fetchQuery(openAlexQuery));
+      prepareData(fetchQuery(openAlexQuery), { type: "openAlex", value: openAlexQuery });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [csvFile, jsonFile, prepareData]);
@@ -108,6 +116,8 @@ const App: FC = () => {
         indices={data.indices}
         filters={data.filters}
         customFields={data.customFields}
+        source={data.source}
+        extractedAt={data.extractedAt}
         onGoBack={() => {
           setFilteredGraph(null);
         }}

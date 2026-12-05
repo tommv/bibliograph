@@ -1,7 +1,7 @@
 import { wait } from "@ouestware/async";
 import JSON5 from "json5";
 import { forEach, isPlainObject } from "lodash";
-import { drawDiscNodeHover } from "sigma/rendering";
+import { drawDiscNodeHover, drawDiscNodeLabel } from "sigma/rendering";
 import { Settings } from "sigma/settings";
 import { NodeDisplayData, PartialButFor } from "sigma/types";
 
@@ -64,12 +64,86 @@ export function unflattenObject<T = Record<string, unknown>>(
   return res as unknown as T;
 }
 
+const LABEL_SIZE_RATIO = 2;
+const MIN_LABEL_SIZE = 5;
+const MAX_LABEL_SIZE = 18;
+const MAX_DISPLAY_LABEL_LENGTH = 25;
+
+const MIN_EDGE_OPACITY_COUNT = 1000;
+const MAX_EDGE_OPACITY_COUNT = 500000;
+const MIN_SIGMA_EDGE_OPACITY = 0.35;
+const MAX_SIGMA_EDGE_OPACITY = 0.85;
+
+export function getEdgeOpacity(
+  edgeCount: number,
+  minOpacity = MIN_SIGMA_EDGE_OPACITY,
+  maxOpacity = MAX_SIGMA_EDGE_OPACITY,
+): number {
+  if (edgeCount <= MIN_EDGE_OPACITY_COUNT) return maxOpacity;
+  if (edgeCount >= MAX_EDGE_OPACITY_COUNT) return minOpacity;
+
+  const t =
+    (Math.log10(edgeCount) - Math.log10(MIN_EDGE_OPACITY_COUNT)) /
+    (Math.log10(MAX_EDGE_OPACITY_COUNT) - Math.log10(MIN_EDGE_OPACITY_COUNT));
+  return maxOpacity * Math.pow(minOpacity / maxOpacity, t);
+}
+
+export function getProportionalLabelSize(nodeSize: number): number {
+  return Math.max(MIN_LABEL_SIZE, Math.min(MAX_LABEL_SIZE, nodeSize * LABEL_SIZE_RATIO));
+}
+
+export function getSigmaLabelSettings(level: number): {
+  labelDensity: number;
+  labelRenderedSizeThreshold: number;
+} {
+  if (level <= 0) {
+    return {
+      labelDensity: 0,
+      labelRenderedSizeThreshold: 100,
+    };
+  }
+
+  return {
+    labelDensity: Math.pow(level / 22, 2),
+    labelRenderedSizeThreshold: Math.max(0, 7 * (1 - level / 80)),
+  };
+}
+
+export function truncateLabel(label: string, minLength = MAX_DISPLAY_LABEL_LENGTH): string {
+  if (label.length <= minLength) return label;
+  const cutIndex = label.indexOf(" ", minLength);
+  if (cutIndex === -1 || label.slice(cutIndex).trim().length === 0) return label;
+  return `${label.slice(0, cutIndex)}...`;
+}
+
+export function drawNodeLabel(
+  context: CanvasRenderingContext2D,
+  data: PartialButFor<NodeDisplayData, "x" | "y" | "size" | "label" | "color">,
+  settings: Settings,
+) {
+  drawDiscNodeLabel(
+    context,
+    { ...data, label: data.label ? truncateLabel(data.label) : data.label },
+    {
+      ...settings,
+      labelSize: getProportionalLabelSize(data.size),
+    },
+  );
+}
+
 export function drawNodeHover(
   context: CanvasRenderingContext2D,
   data: PartialButFor<NodeDisplayData, "x" | "y" | "size" | "label" | "color">,
   settings: Settings,
 ) {
-  drawDiscNodeHover(context, { ...data, label: data.label || data.allLabel }, settings);
+  drawDiscNodeHover(
+    context,
+    { ...data, label: data.label || data.allLabel },
+    {
+      ...settings,
+      labelSize: Math.max(settings.labelSize, getProportionalLabelSize(data.size)),
+    },
+  );
 }
 
 export async function waitAndRetry<T>(

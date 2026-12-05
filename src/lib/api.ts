@@ -29,7 +29,13 @@ const WORK_FIELDS = [
 ];
 
 export async function fetchWorksCount(queryURL: string) {
+  const { count } = await fetchQueryMeta(queryURL);
+  return count;
+}
+
+async function fetchQueryMeta(queryURL: string): Promise<{ count: number; oql?: string }> {
   let count = 0;
+  let oql: string | undefined;
   const url = new URL(queryURL);
   url.searchParams.set("select", "id");
   url.searchParams.set("mailto", DEFAULT_MAILTO);
@@ -42,10 +48,14 @@ export async function fetchWorksCount(queryURL: string) {
     }
     const data = await response.json();
     count = data.meta.count;
+    const rawOql = data.meta?.x_query?.oql || data.meta?.oql;
+    if (typeof rawOql === "string" && rawOql.trim()) {
+      oql = rawOql.trim();
+    }
   } catch (e) {
     console.error(`Error while fetching works count:\n\t${e}`);
   }
-  return count;
+  return { count, oql };
 }
 
 export async function fetchQuery(
@@ -55,8 +65,8 @@ export async function fetchQuery(
     maxParallelCalls = 10,
     updateProgress,
   }: { maxWorks?: number; updateProgress?: (percents: number) => void; maxParallelCalls?: number } = {},
-): Promise<{ works: RichWork[]; customFields: CustomFieldTypes }> {
-  const count = await fetchWorksCount(queryURL);
+): Promise<{ works: RichWork[]; customFields: CustomFieldTypes; oql?: string }> {
+  const { count, oql } = await fetchQueryMeta(queryURL);
   const numReq = Math.ceil(Math.min(count, maxWorks) / PER_PAGE);
   let numReqDone = 0;
 
@@ -88,6 +98,7 @@ export async function fetchQuery(
       .filter((work) => work)
       .map((work) => ({ ...work, metadata: {} })),
     customFields: {},
+    oql,
   };
 }
 

@@ -1,18 +1,18 @@
 import Graph from "graphology";
 
 export const FIELD_IDS = [
-  "records",
   "refs",
-  "authors",
-  "countries",
-  "institutions",
+  "records",
   "fields",
-  "funders",
-  "keywords",
   "subfields",
+  "keywords",
   "topics",
-  "years",
   "sources",
+  "authors",
+  "institutions",
+  "countries",
+  "funders",
+  "years",
 ] as const;
 export type FieldID = (typeof FIELD_IDS)[number];
 
@@ -37,6 +37,7 @@ export type Aggregation = {
 export type FieldIndices = Record<BaseType, Record<string, Record<string, { count: number; label: string }>>>;
 export type FiltersType = Record<BaseType, Record<string, number>>;
 export type Aggregations = Record<BaseType, Record<string, Aggregation>>;
+export type DataSource = { type: "openAlex" | "files"; value: string; oql?: string };
 
 export type NodeAttributes = {
   entityId: string;
