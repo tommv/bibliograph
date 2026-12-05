@@ -1,18 +1,18 @@
 import Graph from "graphology";
 
 export const FIELD_IDS = [
-  "records",
   "refs",
-  "authors",
-  "countries",
-  "institutions",
+  "records",
   "fields",
-  "funders",
-  "keywords",
   "subfields",
+  "keywords",
   "topics",
-  "years",
   "sources",
+  "authors",
+  "institutions",
+  "countries",
+  "funders",
+  "years",
 ] as const;
 export type FieldID = (typeof FIELD_IDS)[number];
 

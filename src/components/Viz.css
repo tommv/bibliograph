@@ -23,6 +23,13 @@
   margin-left: auto;
 }
 
+.Viz .features a.btn {
+  color: inherit;
+  text-decoration: none;
+  border-width: 2px;
+  line-height: normal;
+}
+
 .Viz .sigma-wrapper {
   position: relative;
   flex-grow: 1;
@@ -103,8 +110,10 @@
 }
 
 .Viz .caption {
+  flex: 1 1 300px;
   text-align: right;
   margin-left: auto;
+  line-height: 1.5;
 }
 
 .Viz .caption > span {
@@ -112,8 +121,15 @@
 }
 
 .Viz .caption .caption-item {
+  display: inline-block;
+  white-space: nowrap;
   cursor: pointer;
   user-select: none;
+}
+
+.Viz .caption .caption-details {
+  font-size: 0.78em;
+  color: #555;
 }
 
 .Viz .caption .caption-item.is-hidden {

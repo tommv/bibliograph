@@ -7,7 +7,13 @@ import { keys, sortBy } from "lodash";
 import { DEFAULT_METADATA_COLOR, FIELDS_META } from "./consts";
 import { HeatmapLayer, renderHeatmapLayer } from "./getHeatmap";
 import { CustomFieldTypes, DataSource, FIELD_IDS, FiltersType } from "./types";
-import { compactOpenAlexId, getProportionalLabelSize, getSigmaLabelSettings, truncateLabel } from "./utils";
+import {
+  compactOpenAlexId,
+  getEdgeOpacity,
+  getProportionalLabelSize,
+  getSigmaLabelSettings,
+  truncateLabel,
+} from "./utils";
 
 export interface ExportOptions {
   hiddenPartitions?: Set<string>;
@@ -62,6 +68,7 @@ interface ProjectedScene {
   nodes: (PositionedNode & { px: number; py: number; radius: number })[];
   nodeById: Map<string, PositionedNode & { px: number; py: number; radius: number }>;
   edges: { source: string; target: string; size: number }[];
+  edgeOpacity: number;
   heatmapRect: { canvas: HTMLCanvasElement; x: number; y: number; width: number; height: number } | null;
   labeledNodes: (PositionedNode & { px: number; py: number; radius: number; fontSize: number; displayLabel: string })[];
   footer: FooterLayout | null;
@@ -77,8 +84,9 @@ const PDF_DPI = 300;
 const DEFAULT_LABEL_DENSITY_LEVEL = 50;
 const PADDING_RATIO = 0.03;
 const EXPORT_EDGE_RGB = "60, 60, 60";
-// Match Sigma's sub-pixel WebGL feathering on screen (0.3px @ 0.4 alpha ≈ 0.10 effective opacity):
-const EXPORT_EDGE_OPACITY = 0.02;
+// Match Sigma's sub-pixel WebGL feathering on screen, scaling dynamically with edge count:
+const EXPORT_MIN_EDGE_OPACITY = 0.008;
+const EXPORT_MAX_EDGE_OPACITY = 0.25;
 const EXPORT_EDGE_WIDTH_RATIO = 0.12;
 
 let measureContext: CanvasRenderingContext2D | null = null;
@@ -491,10 +499,12 @@ function projectScene(
   width: number,
   graphHeight: number,
   footer: FooterLayout | null,
+  totalEdgeCount: number,
   options: ExportOptions = {},
 ): ProjectedScene {
   const height = graphHeight + (footer ? footer.height : 0);
   const exportScale = Math.max(width, height) / REFERENCE_VIEWPORT_SIZE;
+  const edgeOpacity = getEdgeOpacity(totalEdgeCount, EXPORT_MIN_EDGE_OPACITY, EXPORT_MAX_EDGE_OPACITY);
   const showHeatmap = !!options.showHeatmap;
   const labelDensityLevel = options.labelDensityLevel ?? DEFAULT_LABEL_DENSITY_LEVEL;
 
@@ -507,6 +517,7 @@ function projectScene(
       nodes: [],
       nodeById: new Map(),
       edges: [],
+      edgeOpacity,
       heatmapRect: null,
       labeledNodes: [],
       footer,
@@ -603,6 +614,7 @@ function projectScene(
     nodes: projectedNodes,
     nodeById,
     edges,
+    edgeOpacity,
     heatmapRect,
     labeledNodes,
     footer,
@@ -693,7 +705,7 @@ function renderSceneToCanvas(scene: ProjectedScene): HTMLCanvasElement {
       scene.heatmapRect.height,
     );
   } else if (scene.edges.length > 0) {
-    ctx.strokeStyle = `rgba(${EXPORT_EDGE_RGB}, ${EXPORT_EDGE_OPACITY})`;
+    ctx.strokeStyle = `rgba(${EXPORT_EDGE_RGB}, ${scene.edgeOpacity.toFixed(4)})`;
     ctx.lineCap = "round";
     for (const edge of scene.edges) {
       const source = scene.nodeById.get(edge.source);
@@ -781,12 +793,13 @@ function renderSceneToSVG(scene: ProjectedScene): string {
     );
   } else if (scene.edges.length > 0) {
     const edgeParts: string[] = [];
+    const edgeOpacityAttr = scene.edgeOpacity.toFixed(4);
     for (const edge of scene.edges) {
       const source = scene.nodeById.get(edge.source);
       const target = scene.nodeById.get(edge.target);
       if (!source || !target) continue;
       edgeParts.push(
-        `<line x1="${source.px.toFixed(2)}" y1="${source.py.toFixed(2)}" x2="${target.px.toFixed(2)}" y2="${target.py.toFixed(2)}" stroke="rgb(${EXPORT_EDGE_RGB})" stroke-opacity="${EXPORT_EDGE_OPACITY}" stroke-width="${edge.size.toFixed(2)}" />`,
+        `<line x1="${source.px.toFixed(2)}" y1="${source.py.toFixed(2)}" x2="${target.px.toFixed(2)}" y2="${target.py.toFixed(2)}" stroke="rgb(${EXPORT_EDGE_RGB})" stroke-opacity="${edgeOpacityAttr}" stroke-width="${edge.size.toFixed(2)}" />`,
       );
     }
     parts.push(`<g id="edges">${edgeParts.join("")}</g>`);
@@ -948,7 +961,17 @@ export function saveSVG(graph: Graph, fileName: string, options: ExportOptions =
   const bounds = computeGraphBounds(nodes, heatmapLayer);
   const legendEntries = buildLegendEntries(visibleGraph, options);
   const { width, graphHeight, footer } = computeDimensionsWithFooter(bounds, SVG_MAX_DIMENSION, legendEntries, options);
-  const scene = projectScene(visibleGraph, nodes, bounds, heatmapLayer, width, graphHeight, footer, options);
+  const scene = projectScene(
+    visibleGraph,
+    nodes,
+    bounds,
+    heatmapLayer,
+    width,
+    graphHeight,
+    footer,
+    graph.size,
+    options,
+  );
   const svgString = renderSceneToSVG(scene);
   saveAs(new Blob([svgString], { type: "image/svg+xml;charset=utf-8" }), fileName);
 }
@@ -960,7 +983,17 @@ export async function savePNG(graph: Graph, fileName: string, options: ExportOpt
   const bounds = computeGraphBounds(nodes, heatmapLayer);
   const legendEntries = buildLegendEntries(visibleGraph, options);
   const { width, graphHeight, footer } = computeDimensionsWithFooter(bounds, PNG_MAX_DIMENSION, legendEntries, options);
-  const scene = projectScene(visibleGraph, nodes, bounds, heatmapLayer, width, graphHeight, footer, options);
+  const scene = projectScene(
+    visibleGraph,
+    nodes,
+    bounds,
+    heatmapLayer,
+    width,
+    graphHeight,
+    footer,
+    graph.size,
+    options,
+  );
   const canvas = renderSceneToCanvas(scene);
   const blob = await canvasToBlob(canvas, "image/png");
   saveAs(blob, fileName);
@@ -994,7 +1027,17 @@ export async function savePDF(graph: Graph, fileName: string, options: ExportOpt
   const footerHeight = footer ? footer.height : 0;
   const graphHeight = Math.max(1, imgPxHeight - footerHeight);
 
-  const scene = projectScene(visibleGraph, nodes, bounds, heatmapLayer, imgPxWidth, graphHeight, footer, options);
+  const scene = projectScene(
+    visibleGraph,
+    nodes,
+    bounds,
+    heatmapLayer,
+    imgPxWidth,
+    graphHeight,
+    footer,
+    graph.size,
+    options,
+  );
   const canvas = renderSceneToCanvas(scene);
   const jpegBlob = await canvasToBlob(canvas, "image/jpeg", 0.95);
   const jpegBytes = new Uint8Array(await jpegBlob.arrayBuffer());

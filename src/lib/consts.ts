@@ -38,7 +38,7 @@ export const FIELDS_META: Record<
   authors: {
     label: "Authors",
     color: "#FFE918",
-    threshold: 25,
+    threshold: 30,
     getValues: (work: Work) =>
       work.authorships?.map(({ author }) => ({
         id: author.id,
@@ -51,13 +51,13 @@ export const FIELDS_META: Record<
   countries: {
     label: "Countries",
     color: "#FF9300",
-    threshold: 15,
+    threshold: 20,
     getValues: (work: Work) => work.authorships?.flatMap(({ countries }) => countries),
   },
   institutions: {
     label: "Institutions",
     color: "#E22621",
-    threshold: 25,
+    threshold: 30,
     getValues: (work: Work) =>
       work.authorships?.flatMap(({ institutions = [] }) =>
         institutions.flatMap((institution) => ({
@@ -69,6 +69,7 @@ export const FIELDS_META: Record<
   fields: {
     label: "Fields",
     color: "#06B0F0",
+    threshold: 10,
     getValues: (work: Work) =>
       work.primary_topic?.field
         ? [
@@ -82,7 +83,7 @@ export const FIELDS_META: Record<
   funders: {
     label: "Funders",
     color: "#FF93BD",
-    threshold: 25,
+    threshold: 20,
     getValues: (work: Work) =>
       work.awards?.map((award) => ({
         id: award.funder_id,
@@ -92,7 +93,7 @@ export const FIELDS_META: Record<
   keywords: {
     label: "Keywords",
     color: "#9DABF6",
-    threshold: 150,
+    threshold: 75,
     getValues: (work: Work) =>
       work.keywords?.map((keyword) => ({
         id: keyword.id,
@@ -108,14 +109,14 @@ export const FIELDS_META: Record<
   refs: {
     label: "References",
     color: "#F3F3F3",
-    threshold: 35000,
+    threshold: 20000,
     minRecords: 2,
     getValues: (work: Work) => work.referenced_works,
   },
   subfields: {
     label: "Sub-fields",
     color: "#94DCF8",
-    threshold: 150,
+    threshold: 20,
     getValues: (work: Work) =>
       work.primary_topic?.subfield
         ? [
@@ -129,7 +130,7 @@ export const FIELDS_META: Record<
   topics: {
     label: "Topics",
     color: "#CAEDFB",
-    threshold: 0,
+    threshold: 75,
     getValues: (work: Work) =>
       work.topics?.map((topic) => ({
         id: topic.id,

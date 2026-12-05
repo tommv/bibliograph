@@ -2,43 +2,62 @@ import Graph from "graphology";
 import { keys, sortBy } from "lodash";
 import { Component, RefObject, createRef } from "react";
 import { FaDotCircle, FaSearchMinus, FaSearchPlus, FaUndo } from "react-icons/fa";
-import { FaArrowsLeftRight, FaDownload, FaFire, FaRotateRight } from "react-icons/fa6";
+import {
+  FaArrowUpRightFromSquare,
+  FaArrowsLeftRight,
+  FaDownload,
+  FaFire,
+  FaRotateRight,
+  FaTags,
+} from "react-icons/fa6";
 import Sigma from "sigma";
 
 import { DEFAULT_METADATA_COLOR, FIELDS_META } from "../lib/consts";
 import { HeatmapLayer, renderHeatmapLayer } from "../lib/getHeatmap";
+import { prepareLabelAdjustItems, stepLabelAdjust } from "../lib/labelAdjust";
+import { saveHTML } from "../lib/saveHTML";
 import { ExportOptions, saveGEXF, savePDF, savePNG, saveSVG } from "../lib/saveHelpers";
 import { CustomFieldTypes, DataSource, FIELD_IDS, FieldIndices, FiltersType } from "../lib/types";
-import { drawNodeHover, drawNodeLabel, getSigmaLabelSettings } from "../lib/utils";
+import { drawNodeHover, drawNodeLabel, getEdgeOpacity, getSigmaLabelSettings } from "../lib/utils";
 import "./Viz.css";
 
 interface PropsType {
   graph: Graph;
-  indices: FieldIndices;
+  indices?: FieldIndices;
   filters: FiltersType;
   customFields: CustomFieldTypes;
   source?: DataSource;
   extractedAt?: Date;
-  onGoBack: () => void;
+  onGoBack?: () => void;
+  standalone?: boolean;
+  initialLabelDensityLevel?: number;
+  initialHiddenPartitions?: string[];
+  initialShowHeatmap?: boolean;
 }
 interface StateType {
   labelDensityLevel: number;
   hiddenPartitions: Set<string>;
   showHeatmap: boolean;
+  isAdjustingLabels: boolean;
 }
 
 const DURATION = 200;
 const DEFAULT_LABEL_DENSITY_LEVEL = 50;
+const LABEL_ADJUST_DURATION_MS = 2000;
+// Sigma's default zoom factor is 1.5; cube-rooting makes 3 clicks equal 1 default step:
+const ZOOM_FACTOR = Math.pow(1.5, 1 / 3);
 
 class Viz extends Component<PropsType, StateType> {
   domRoot: RefObject<HTMLDivElement> = createRef<HTMLDivElement>();
   heatmapRoot: RefObject<HTMLCanvasElement> = createRef<HTMLCanvasElement>();
   sigma?: Sigma;
   heatmapLayer: HeatmapLayer | null = null;
+  labelAdjustRafId: number | null = null;
   state: StateType = {
-    labelDensityLevel: DEFAULT_LABEL_DENSITY_LEVEL,
-    hiddenPartitions: new Set<string>(),
-    showHeatmap: false,
+    labelDensityLevel: this.props.initialLabelDensityLevel ?? DEFAULT_LABEL_DENSITY_LEVEL,
+    hiddenPartitions: new Set<string>(this.props.initialHiddenPartitions ?? []),
+    showHeatmap: this.props.initialShowHeatmap ?? false,
+    isAdjustingLabels: false,
   };
 
   // React lifecycle:
@@ -46,12 +65,14 @@ class Viz extends Component<PropsType, StateType> {
     this.initSigma();
   }
   componentWillUnmount(): void {
+    this.stopLabelAdjust(false);
     this.killSigma();
   }
   componentDidUpdate(prevProps: PropsType): void {
     if (prevProps.graph !== this.props.graph) {
+      this.stopLabelAdjust(false);
       this.heatmapLayer = null;
-      this.setState({ hiddenPartitions: new Set<string>(), showHeatmap: false }, () => {
+      this.setState({ hiddenPartitions: new Set<string>(), showHeatmap: false, isAdjustingLabels: false }, () => {
         if (this.props.graph) {
           this.initSigma();
         } else {
@@ -63,6 +84,7 @@ class Viz extends Component<PropsType, StateType> {
 
   // Sigma lifecycle:
   killSigma(): void {
+    this.stopLabelAdjust(false);
     if (this.sigma) {
       this.sigma.kill();
       this.sigma = undefined;
@@ -73,12 +95,14 @@ class Viz extends Component<PropsType, StateType> {
     if (!this.domRoot.current) return;
     if (this.sigma) this.killSigma();
 
+    const edgeOpacity = getEdgeOpacity(this.props.graph.size);
+
     this.sigma = new Sigma(this.props.graph, this.domRoot.current, {
       labelFont: "Nunito, sans-serif",
       stagePadding: 5,
       defaultDrawNodeLabel: drawNodeLabel,
       defaultDrawNodeHover: drawNodeHover,
-      defaultEdgeColor: "rgba(80, 80, 80, 0.4)",
+      defaultEdgeColor: `rgba(80, 80, 80, ${edgeOpacity.toFixed(3)})`,
       minEdgeThickness: 0.1,
       nodeReducer: (_node, data) => ({
         ...data,
@@ -209,6 +233,55 @@ class Viz extends Component<PropsType, StateType> {
     }));
   }
 
+  // Label adjust:
+  stopLabelAdjust(updateState = true): void {
+    if (this.labelAdjustRafId !== null) {
+      cancelAnimationFrame(this.labelAdjustRafId);
+      this.labelAdjustRafId = null;
+    }
+    if (updateState && this.state.isAdjustingLabels) {
+      this.setState({ isAdjustingLabels: false });
+    }
+  }
+  toggleLabelAdjust(): void {
+    if (this.state.isAdjustingLabels) {
+      this.stopLabelAdjust();
+      return;
+    }
+    if (!this.sigma) return;
+
+    const items = prepareLabelAdjustItems(this.props.graph, this.state.hiddenPartitions);
+    if (items.length < 2) return;
+
+    this.setState({ isAdjustingLabels: true });
+    const startTime = performance.now();
+    let lastTime = startTime;
+
+    const tick = (now: number): void => {
+      if (!this.sigma || now - startTime >= LABEL_ADJUST_DURATION_MS) {
+        this.stopLabelAdjust();
+        return;
+      }
+
+      const dt = now - lastTime;
+      lastTime = now;
+
+      const { movedCount, refsMoved } = stepLabelAdjust(this.props.graph, this.sigma, items, dt);
+      if (refsMoved) {
+        this.heatmapLayer = null;
+      }
+
+      if (movedCount === 0) {
+        this.stopLabelAdjust();
+        return;
+      }
+
+      this.labelAdjustRafId = requestAnimationFrame(tick);
+    };
+
+    this.labelAdjustRafId = requestAnimationFrame(tick);
+  }
+
   // Misc:
   togglePartition(partition: string): void {
     this.setState(
@@ -240,9 +313,9 @@ class Viz extends Component<PropsType, StateType> {
     if (!ratio) {
       this.sigma.getCamera().animatedReset({ duration: DURATION });
     } else if (ratio > 0) {
-      this.sigma.getCamera().animatedZoom({ duration: DURATION });
+      this.sigma.getCamera().animatedZoom({ duration: DURATION, factor: ZOOM_FACTOR });
     } else if (ratio < 0) {
-      this.sigma.getCamera().animatedUnzoom({ duration: DURATION });
+      this.sigma.getCamera().animatedUnzoom({ duration: DURATION, factor: ZOOM_FACTOR });
     }
   }
 
@@ -260,7 +333,23 @@ class Viz extends Component<PropsType, StateType> {
 
   render(): JSX.Element {
     const allVisibleFields = this.props.graph.getAttribute("allVisibleFields");
-    console.log(this.props.graph.getAttribute("allVisibleFields"));
+    const countsByType = new Map<string, number>();
+    this.props.graph.forEachNode((_, attrs) => {
+      const dataType = typeof attrs.dataType === "string" ? attrs.dataType : "";
+      if (dataType) {
+        countsByType.set(dataType, (countsByType.get(dataType) || 0) + 1);
+      }
+    });
+
+    const formatCaptionDetails = (count: number, threshold: number | undefined, isRecords = false): string => {
+      const thresholdText =
+        typeof threshold === "number"
+          ? isRecords
+            ? `, ≥ ${threshold} ${threshold === 1 ? "citation" : "citations"}`
+            : `, ≥ ${threshold}`
+          : "";
+      return ` (${count}${thresholdText})`;
+    };
     return (
       <section className="Viz">
         <div className="features">
@@ -289,9 +378,21 @@ class Viz extends Component<PropsType, StateType> {
           >
             <FaDownload /> <strong>PDF</strong>
           </button>
-          <button className="btn right" onClick={this.props.onGoBack}>
-            <FaUndo /> Go back to <strong>filters</strong> view
+          <button
+            className="btn"
+            onClick={() => saveHTML(this.props.graph, "graph-export.html", this.getExportOptions())}
+          >
+            <FaDownload /> <strong>HTML</strong>
           </button>
+          {this.props.standalone ? (
+            <a className="btn right" href="https://bibliograph.it" target="_blank" rel="noopener noreferrer">
+              <FaArrowUpRightFromSquare /> Use <strong>Bibliograph.it</strong> online
+            </a>
+          ) : (
+            <button className="btn right" onClick={this.props.onGoBack}>
+              <FaUndo /> Go back to <strong>filters</strong> view
+            </button>
+          )}
         </div>
 
         <div className="sigma-wrapper">
@@ -334,6 +435,20 @@ class Viz extends Component<PropsType, StateType> {
                 <FaFire />
               </button>
             </span>
+            <span className="btn-wrapper">
+              <button
+                className={`btn${this.state.isAdjustingLabels ? " primary" : ""}`}
+                onClick={() => this.toggleLabelAdjust()}
+                aria-pressed={this.state.isAdjustingLabels}
+                title={
+                  this.state.isAdjustingLabels
+                    ? "Stop label adjust"
+                    : "Run slow label adjust (stops automatically after 2s)"
+                }
+              >
+                <FaTags />
+              </button>
+            </span>
           </div>
         </div>
 
@@ -356,8 +471,11 @@ class Viz extends Component<PropsType, StateType> {
 
           <div className="caption">
             {FIELD_IDS.filter((field) => allVisibleFields.has(`openAlex::${field}`)).map((field) => {
+              const count = countsByType.get(field) || 0;
+              if (count === 0) return null;
               const { color, label } = FIELDS_META[field];
               const isHidden = this.state.hiddenPartitions.has(field);
+              const details = formatCaptionDetails(count, this.props.filters.openAlex[field], field === "records");
               return (
                 <span
                   key={field}
@@ -375,13 +493,17 @@ class Viz extends Component<PropsType, StateType> {
                   }}
                 >
                   <span className="color-disc" style={{ background: color }} /> {label}
+                  <span className="caption-details">{details}</span>
                 </span>
               );
             })}
             {/* order of custom fields is important for colors that's why we sort */}
             {sortBy(keys(this.props.customFields)).map((customField, i) => {
               if (!allVisibleFields.has(`custom::${customField}`)) return null;
+              const count = countsByType.get(customField) || 0;
+              if (count === 0) return null;
               const isHidden = this.state.hiddenPartitions.has(customField);
+              const details = formatCaptionDetails(count, this.props.filters.custom[customField]);
               return (
                 <span
                   key={customField}
@@ -403,6 +525,7 @@ class Viz extends Component<PropsType, StateType> {
                     style={{ background: i < DEFAULT_METADATA_COLOR.length ? DEFAULT_METADATA_COLOR[i] : "pink" }}
                   />{" "}
                   {customField}
+                  <span className="caption-details">{details}</span>
                 </span>
               );
             })}

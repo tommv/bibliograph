@@ -69,6 +69,25 @@ const MIN_LABEL_SIZE = 5;
 const MAX_LABEL_SIZE = 18;
 const MAX_DISPLAY_LABEL_LENGTH = 25;
 
+const MIN_EDGE_OPACITY_COUNT = 1000;
+const MAX_EDGE_OPACITY_COUNT = 500000;
+const MIN_SIGMA_EDGE_OPACITY = 0.35;
+const MAX_SIGMA_EDGE_OPACITY = 0.85;
+
+export function getEdgeOpacity(
+  edgeCount: number,
+  minOpacity = MIN_SIGMA_EDGE_OPACITY,
+  maxOpacity = MAX_SIGMA_EDGE_OPACITY,
+): number {
+  if (edgeCount <= MIN_EDGE_OPACITY_COUNT) return maxOpacity;
+  if (edgeCount >= MAX_EDGE_OPACITY_COUNT) return minOpacity;
+
+  const t =
+    (Math.log10(edgeCount) - Math.log10(MIN_EDGE_OPACITY_COUNT)) /
+    (Math.log10(MAX_EDGE_OPACITY_COUNT) - Math.log10(MIN_EDGE_OPACITY_COUNT));
+  return maxOpacity * Math.pow(minOpacity / maxOpacity, t);
+}
+
 export function getProportionalLabelSize(nodeSize: number): number {
   return Math.max(MIN_LABEL_SIZE, Math.min(MAX_LABEL_SIZE, nodeSize * LABEL_SIZE_RATIO));
 }
