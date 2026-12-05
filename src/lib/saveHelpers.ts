@@ -19,6 +19,7 @@ export interface ExportOptions {
   hiddenPartitions?: Set<string>;
   showHeatmap?: boolean;
   labelDensityLevel?: number;
+  labelSizeLevel?: number;
   filters?: FiltersType;
   customFields?: CustomFieldTypes;
   source?: DataSource;
@@ -82,6 +83,7 @@ const A4_LONG_PT = 841.89;
 const PDF_MARGIN_PT = 20;
 const PDF_DPI = 300;
 const DEFAULT_LABEL_DENSITY_LEVEL = 50;
+const DEFAULT_LABEL_SIZE_LEVEL = 100;
 const PADDING_RATIO = 0.03;
 const EXPORT_EDGE_RGB = "60, 60, 60";
 // Match Sigma's sub-pixel WebGL feathering on screen, scaling dynamically with edge count:
@@ -507,6 +509,7 @@ function projectScene(
   const edgeOpacity = getEdgeOpacity(totalEdgeCount, EXPORT_MIN_EDGE_OPACITY, EXPORT_MAX_EDGE_OPACITY);
   const showHeatmap = !!options.showHeatmap;
   const labelDensityLevel = options.labelDensityLevel ?? DEFAULT_LABEL_DENSITY_LEVEL;
+  const labelSizeScale = (options.labelSizeLevel ?? DEFAULT_LABEL_SIZE_LEVEL) / 100;
 
   if (!bounds || nodes.length === 0) {
     return {
@@ -598,7 +601,7 @@ function projectScene(
           const node = bucket[i];
           labeledNodes.push({
             ...node,
-            fontSize: getProportionalLabelSize(node.size) * exportScale,
+            fontSize: getProportionalLabelSize(node.size, labelSizeScale) * exportScale,
             displayLabel: truncateLabel(node.label!),
           });
         }

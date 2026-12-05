@@ -11,6 +11,7 @@ export interface StandaloneExportPayload {
   extractedAt?: string;
   initialState: {
     labelDensityLevel: number;
+    labelSizeLevel?: number;
     hiddenPartitions: string[];
     showHeatmap: boolean;
   };

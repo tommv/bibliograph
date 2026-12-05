@@ -8,9 +8,11 @@ const VIRTUAL_MODULE_ID = "virtual:standalone-viz";
 const RESOLVED_VIRTUAL_MODULE_ID = `\0${VIRTUAL_MODULE_ID}`;
 
 function standaloneVizPlugin(): Plugin {
-  let cachedModuleCode: string | null = null;
+  let cachedAssets: { standaloneJs: string; standaloneCss: string } | null = null;
 
-  async function compileStandaloneBundle(): Promise<string> {
+  async function getStandaloneAssets(): Promise<{ standaloneJs: string; standaloneCss: string }> {
+    if (cachedAssets) return cachedAssets;
+
     const prevNodeEnv = process.env.NODE_ENV;
     process.env.NODE_ENV = "production";
     let output;
@@ -67,16 +69,16 @@ function standaloneVizPlugin(): Plugin {
     }
 
     const outputs = Array.isArray(output) ? output : [output];
-    let js = "";
-    let css = "";
+    let standaloneJs = "";
+    let standaloneCss = "";
 
     for (const item of outputs) {
       if (!("output" in item)) continue;
       for (const chunkOrAsset of item.output) {
         if (chunkOrAsset.type === "chunk" && chunkOrAsset.isEntry) {
-          js = chunkOrAsset.code;
+          standaloneJs = chunkOrAsset.code;
         } else if (chunkOrAsset.type === "asset" && chunkOrAsset.fileName.endsWith(".css")) {
-          css +=
+          standaloneCss +=
             typeof chunkOrAsset.source === "string"
               ? chunkOrAsset.source
               : new TextDecoder().decode(chunkOrAsset.source);
@@ -84,23 +86,38 @@ function standaloneVizPlugin(): Plugin {
       }
     }
 
-    return `export const standaloneJs = ${JSON.stringify(js)};\nexport const standaloneCss = ${JSON.stringify(css)};\n`;
+    cachedAssets = { standaloneJs, standaloneCss };
+    return cachedAssets;
   }
 
   return {
     name: "standalone-viz-bundle",
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        if (!req.url || !req.url.startsWith("/__bibliograph_standalone_assets.json")) {
+          next();
+          return;
+        }
+        getStandaloneAssets()
+          .then((assets) => {
+            res.statusCode = 200;
+            res.setHeader("Content-Type", "application/json; charset=utf-8");
+            res.setHeader("Cache-Control", "no-store");
+            res.end(JSON.stringify(assets));
+          })
+          .catch((err) => next(err));
+      });
+    },
     resolveId(id) {
       if (id === VIRTUAL_MODULE_ID) return RESOLVED_VIRTUAL_MODULE_ID;
     },
     async load(id) {
       if (id !== RESOLVED_VIRTUAL_MODULE_ID) return;
-      if (cachedModuleCode) return cachedModuleCode;
-      const code = await compileStandaloneBundle();
-      cachedModuleCode = code;
-      return code;
+      const { standaloneJs, standaloneCss } = await getStandaloneAssets();
+      return `export const standaloneJs = ${JSON.stringify(standaloneJs)};\nexport const standaloneCss = ${JSON.stringify(standaloneCss)};\n`;
     },
     handleHotUpdate({ server }) {
-      cachedModuleCode = null;
+      cachedAssets = null;
       const mod = server.moduleGraph.getModuleById(RESOLVED_VIRTUAL_MODULE_ID);
       if (mod) {
         server.moduleGraph.invalidateModule(mod);

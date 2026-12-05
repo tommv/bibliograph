@@ -31,11 +31,13 @@ interface PropsType {
   onGoBack?: () => void;
   standalone?: boolean;
   initialLabelDensityLevel?: number;
+  initialLabelSizeLevel?: number;
   initialHiddenPartitions?: string[];
   initialShowHeatmap?: boolean;
 }
 interface StateType {
   labelDensityLevel: number;
+  labelSizeLevel: number;
   hiddenPartitions: Set<string>;
   showHeatmap: boolean;
   isAdjustingLabels: boolean;
@@ -43,6 +45,7 @@ interface StateType {
 
 const DURATION = 200;
 const DEFAULT_LABEL_DENSITY_LEVEL = 50;
+const DEFAULT_LABEL_SIZE_LEVEL = 100;
 const LABEL_ADJUST_DURATION_MS = 2000;
 // Sigma's default zoom factor is 1.5; cube-rooting makes 3 clicks equal 1 default step:
 const ZOOM_FACTOR = Math.pow(1.5, 1 / 3);
@@ -55,6 +58,7 @@ class Viz extends Component<PropsType, StateType> {
   labelAdjustRafId: number | null = null;
   state: StateType = {
     labelDensityLevel: this.props.initialLabelDensityLevel ?? DEFAULT_LABEL_DENSITY_LEVEL,
+    labelSizeLevel: this.props.initialLabelSizeLevel ?? DEFAULT_LABEL_SIZE_LEVEL,
     hiddenPartitions: new Set<string>(this.props.initialHiddenPartitions ?? []),
     showHeatmap: this.props.initialShowHeatmap ?? false,
     isAdjustingLabels: false,
@@ -100,8 +104,10 @@ class Viz extends Component<PropsType, StateType> {
     this.sigma = new Sigma(this.props.graph, this.domRoot.current, {
       labelFont: "Nunito, sans-serif",
       stagePadding: 5,
-      defaultDrawNodeLabel: drawNodeLabel,
-      defaultDrawNodeHover: drawNodeHover,
+      defaultDrawNodeLabel: (context, data, settings) =>
+        drawNodeLabel(context, data, settings, this.state.labelSizeLevel / 100),
+      defaultDrawNodeHover: (context, data, settings) =>
+        drawNodeHover(context, data, settings, this.state.labelSizeLevel / 100),
       defaultEdgeColor: `rgba(80, 80, 80, ${edgeOpacity.toFixed(3)})`,
       minEdgeThickness: 0.1,
       nodeReducer: (_node, data) => ({
@@ -250,7 +256,11 @@ class Viz extends Component<PropsType, StateType> {
     }
     if (!this.sigma) return;
 
-    const items = prepareLabelAdjustItems(this.props.graph, this.state.hiddenPartitions);
+    const items = prepareLabelAdjustItems(
+      this.props.graph,
+      this.state.hiddenPartitions,
+      this.state.labelSizeLevel / 100,
+    );
     if (items.length < 2) return;
 
     this.setState({ isAdjustingLabels: true });
@@ -307,6 +317,13 @@ class Viz extends Component<PropsType, StateType> {
       this.sigma.setSettings(getSigmaLabelSettings(level));
     }
   }
+  setLabelSizeLevel(level: number): void {
+    this.setState({ labelSizeLevel: level }, () => {
+      if (this.sigma) {
+        this.sigma.refresh();
+      }
+    });
+  }
   zoom(ratio?: number): void {
     if (!this.sigma) return;
 
@@ -324,6 +341,7 @@ class Viz extends Component<PropsType, StateType> {
       hiddenPartitions: this.state.hiddenPartitions,
       showHeatmap: this.state.showHeatmap,
       labelDensityLevel: this.state.labelDensityLevel,
+      labelSizeLevel: this.state.labelSizeLevel,
       filters: this.props.filters,
       customFields: this.props.customFields,
       source: this.props.source,
@@ -453,20 +471,37 @@ class Viz extends Component<PropsType, StateType> {
         </div>
 
         <div className="footer">
-          <div className="label-density-control">
-            <label htmlFor="label-density-slider">
-              <strong>Label density</strong>
-            </label>
-            <input
-              id="label-density-slider"
-              type="range"
-              min={0}
-              max={100}
-              step={1}
-              value={this.state.labelDensityLevel}
-              onChange={(e) => this.setLabelDensityLevel(+e.target.value)}
-            />
-            <span className="label-density-value">{this.state.labelDensityLevel}%</span>
+          <div className="label-controls">
+            <div className="label-control">
+              <label htmlFor="label-density-slider">
+                <strong>Label density</strong>
+              </label>
+              <input
+                id="label-density-slider"
+                type="range"
+                min={0}
+                max={100}
+                step={1}
+                value={this.state.labelDensityLevel}
+                onChange={(e) => this.setLabelDensityLevel(+e.target.value)}
+              />
+              <span className="label-control-value">{this.state.labelDensityLevel}%</span>
+            </div>
+            <div className="label-control">
+              <label htmlFor="label-size-slider">
+                <strong>Label size</strong>
+              </label>
+              <input
+                id="label-size-slider"
+                type="range"
+                min={50}
+                max={200}
+                step={5}
+                value={this.state.labelSizeLevel}
+                onChange={(e) => this.setLabelSizeLevel(+e.target.value)}
+              />
+              <span className="label-control-value">{this.state.labelSizeLevel}%</span>
+            </div>
           </div>
 
           <div className="caption">

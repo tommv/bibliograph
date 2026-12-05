@@ -92,21 +92,32 @@
   flex-wrap: wrap;
 }
 
-.Viz .label-density-control {
+.Viz .label-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35em;
+}
+
+.Viz .label-control {
   display: flex;
   align-items: center;
   gap: 0.6em;
   white-space: nowrap;
 }
 
-.Viz .label-density-control input[type="range"] {
+.Viz .label-control label {
+  min-width: 6.5em;
+}
+
+.Viz .label-control input[type="range"] {
   width: 180px;
   cursor: pointer;
 }
 
-.Viz .label-density-control .label-density-value {
-  min-width: 2.5em;
+.Viz .label-control .label-control-value {
+  min-width: 3em;
   text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 
 .Viz .caption {

@@ -27,6 +27,7 @@ if (payload && rootEl) {
           source={payload.source}
           extractedAt={payload.extractedAt ? new Date(payload.extractedAt) : undefined}
           initialLabelDensityLevel={payload.initialState.labelDensityLevel}
+          initialLabelSizeLevel={payload.initialState.labelSizeLevel}
           initialHiddenPartitions={payload.initialState.hiddenPartitions}
           initialShowHeatmap={payload.initialState.showHeatmap}
         />

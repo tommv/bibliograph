@@ -36,7 +36,11 @@ function measureLabelWidth(text: string, fontSize: number): number {
 /**
  * Collects all currently visible labeled nodes and pre-measures their rendered label boxes.
  */
-export function prepareLabelAdjustItems(graph: Graph, hiddenPartitions: Set<string>): LabelAdjustItem[] {
+export function prepareLabelAdjustItems(
+  graph: Graph,
+  hiddenPartitions: Set<string>,
+  labelSizeScale = 1,
+): LabelAdjustItem[] {
   const items: LabelAdjustItem[] = [];
 
   graph.forEachNode((id, attrs) => {
@@ -46,7 +50,7 @@ export function prepareLabelAdjustItems(graph: Graph, hiddenPartitions: Set<stri
     if (typeof attrs.label !== "string" || attrs.label.length === 0) return;
 
     const size = typeof attrs.size === "number" && isFinite(attrs.size) ? attrs.size : 2;
-    const fontSize = getProportionalLabelSize(size);
+    const fontSize = getProportionalLabelSize(size, labelSizeScale);
     const displayLabel = truncateLabel(attrs.label);
     const labelWidth = measureLabelWidth(displayLabel, fontSize);
     const halfHeight = Math.max(size, fontSize * 0.6) + LABEL_BOX_PADDING;

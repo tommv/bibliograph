@@ -88,8 +88,8 @@ export function getEdgeOpacity(
   return maxOpacity * Math.pow(minOpacity / maxOpacity, t);
 }
 
-export function getProportionalLabelSize(nodeSize: number): number {
-  return Math.max(MIN_LABEL_SIZE, Math.min(MAX_LABEL_SIZE, nodeSize * LABEL_SIZE_RATIO));
+export function getProportionalLabelSize(nodeSize: number, scale = 1): number {
+  return Math.max(MIN_LABEL_SIZE, Math.min(MAX_LABEL_SIZE, nodeSize * LABEL_SIZE_RATIO)) * scale;
 }
 
 export function getSigmaLabelSettings(level: number): {
@@ -120,13 +120,14 @@ export function drawNodeLabel(
   context: CanvasRenderingContext2D,
   data: PartialButFor<NodeDisplayData, "x" | "y" | "size" | "label" | "color">,
   settings: Settings,
+  labelSizeScale = 1,
 ) {
   drawDiscNodeLabel(
     context,
     { ...data, label: data.label ? truncateLabel(data.label) : data.label },
     {
       ...settings,
-      labelSize: getProportionalLabelSize(data.size),
+      labelSize: getProportionalLabelSize(data.size, labelSizeScale),
     },
   );
 }
@@ -135,13 +136,14 @@ export function drawNodeHover(
   context: CanvasRenderingContext2D,
   data: PartialButFor<NodeDisplayData, "x" | "y" | "size" | "label" | "color">,
   settings: Settings,
+  labelSizeScale = 1,
 ) {
   drawDiscNodeHover(
     context,
     { ...data, label: data.label || data.allLabel },
     {
       ...settings,
-      labelSize: Math.max(settings.labelSize, getProportionalLabelSize(data.size)),
+      labelSize: Math.max(settings.labelSize * labelSizeScale, getProportionalLabelSize(data.size, labelSizeScale)),
     },
   );
 }

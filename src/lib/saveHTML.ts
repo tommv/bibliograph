@@ -5,6 +5,7 @@ import { ExportOptions } from "./saveHelpers";
 import { StandaloneExportPayload } from "./standaloneTypes";
 
 const DEFAULT_LABEL_DENSITY_LEVEL = 50;
+const DEFAULT_LABEL_SIZE_LEVEL = 100;
 
 function serializeForInlineScript(data: unknown): string {
   return JSON.stringify(data)
@@ -42,6 +43,13 @@ async function getStandaloneAssets(): Promise<{ standaloneJs: string; standalone
     return { standaloneJs: embeddedJs, standaloneCss: embeddedCss };
   }
 
+  if (import.meta.env.DEV) {
+    const response = await fetch(`/__bibliograph_standalone_assets.json?t=${Date.now()}`);
+    if (response.ok) {
+      return response.json();
+    }
+  }
+
   return import("virtual:standalone-viz");
 }
 
@@ -72,6 +80,7 @@ export async function saveHTML(graph: Graph, fileName: string, options: ExportOp
     extractedAt: options.extractedAt ? options.extractedAt.toISOString() : undefined,
     initialState: {
       labelDensityLevel: options.labelDensityLevel ?? DEFAULT_LABEL_DENSITY_LEVEL,
+      labelSizeLevel: options.labelSizeLevel ?? DEFAULT_LABEL_SIZE_LEVEL,
       hiddenPartitions: options.hiddenPartitions ? Array.from(options.hiddenPartitions) : [],
       showHeatmap: !!options.showHeatmap,
     },
