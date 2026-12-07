@@ -355,6 +355,45 @@ function buildLegendEntries(visibleGraph: Graph, options: ExportOptions): Legend
   return entries;
 }
 
+export function buildExportHeaderContent(
+  source?: DataSource,
+  extractedAt?: Date,
+  recordsCount?: number,
+): { title: string; subtitles: string[] } | null {
+  if (!source && !extractedAt && recordsCount === undefined) return null;
+
+  let title = "Scientometric landscape";
+  if (source) {
+    if (source.type === "openAlex") {
+      const rawOql = (source.oql || openAlexUrlToOql(source.value)).trim();
+      const withoutGet = rawOql.replace(/^get\b\s*/i, "");
+      const formattedOql = withoutGet ? withoutGet.charAt(0).toUpperCase() + withoutGet.slice(1) : "";
+      if (formattedOql) {
+        title = `Scientometric landscape of ${formattedOql}`;
+      }
+    } else if (source.value) {
+      title = `Scientometric landscape of ${source.value}`;
+    }
+  }
+
+  const subtitles: string[] = [];
+  const dateStr = formatExtractionDate(extractedAt);
+  const subject =
+    typeof recordsCount === "number" ? `${recordsCount} ${recordsCount === 1 ? "Record" : "Records"}` : "Data";
+  if (!source || source.type === "openAlex") {
+    subtitles.push(
+      `${subject} retrieved from OpenAlex.org on ${dateStr}  |||  Network visualization by Bibliograph.it`,
+    );
+  } else {
+    subtitles.push(`${subject} loaded on ${dateStr}  |||  Network visualization by Bibliograph.it`);
+  }
+  if (source?.type === "openAlex" && source.value) {
+    subtitles.push(`API URL: ${source.value}`);
+  }
+
+  return { title, subtitles };
+}
+
 function layoutHeader(
   width: number,
   exportScale: number,
@@ -362,7 +401,8 @@ function layoutHeader(
   extractedAt?: Date,
   recordsCount?: number,
 ): HeaderLayout | null {
-  if (!source && !extractedAt && recordsCount === undefined) return null;
+  const headerContent = buildExportHeaderContent(source, extractedAt, recordsCount);
+  if (!headerContent) return null;
 
   const paddingX = 24 * exportScale;
   const paddingTop = 8 * exportScale;
@@ -374,21 +414,7 @@ function layoutHeader(
   const subtitleFontSize = META_FONT_SIZE * exportScale;
   const subtitleLineHeight = subtitleFontSize * 1.35;
 
-  let titleText = "Scientometric landscape";
-  if (source) {
-    if (source.type === "openAlex") {
-      const rawOql = (source.oql || openAlexUrlToOql(source.value)).trim();
-      const withoutGet = rawOql.replace(/^get\b\s*/i, "");
-      const formattedOql = withoutGet ? withoutGet.charAt(0).toUpperCase() + withoutGet.slice(1) : "";
-      if (formattedOql) {
-        titleText = `Scientometric landscape of ${formattedOql}`;
-      }
-    } else if (source.value) {
-      titleText = `Scientometric landscape of ${source.value}`;
-    }
-  }
-
-  const wrappedTitle = wrapTextLines(titleText, contentWidth, titleFontSize, "700");
+  const wrappedTitle = wrapTextLines(headerContent.title, contentWidth, titleFontSize, "700");
   const titleLines: HeaderLayout["titleLines"] = [];
   let lineBaselineY = paddingTop + titleFontSize;
   for (const line of wrappedTitle) {
@@ -398,26 +424,11 @@ function layoutHeader(
 
   let cursorY = lineBaselineY - titleLineHeight + titleFontSize * 0.3;
 
-  const rawSubtitles: string[] = [];
-  const dateStr = formatExtractionDate(extractedAt);
-  const subject =
-    typeof recordsCount === "number" ? `${recordsCount} ${recordsCount === 1 ? "Record" : "Records"}` : "Data";
-  if (!source || source.type === "openAlex") {
-    rawSubtitles.push(
-      `${subject} retrieved from OpenAlex.org on ${dateStr}  |||  Network visualization by Bibliograph.it`,
-    );
-  } else {
-    rawSubtitles.push(`${subject} loaded on ${dateStr}  |||  Network visualization by Bibliograph.it`);
-  }
-  if (source?.type === "openAlex" && source.value) {
-    rawSubtitles.push(`API URL: ${source.value}`);
-  }
-
   const subtitleLines: HeaderLayout["subtitleLines"] = [];
-  if (rawSubtitles.length > 0) {
+  if (headerContent.subtitles.length > 0) {
     cursorY += subtitleFontSize * 0.25;
     let subtitleBaselineY = cursorY + subtitleFontSize;
-    for (const part of rawSubtitles) {
+    for (const part of headerContent.subtitles) {
       const wrapped = wrapTextLines(part, contentWidth, subtitleFontSize, "400");
       for (const line of wrapped) {
         subtitleLines.push({ y: subtitleBaselineY, text: line });
@@ -1377,19 +1388,40 @@ async function buildPDFBytes(
   );
 }
 
-export async function buildAllStaticExports(
+export type StaticExportFormat = "gexf" | "svg" | "png" | "pdf";
+
+export async function buildSelectedStaticExports(
   graph: Graph,
+  formats: Set<StaticExportFormat>,
   options: ExportOptions = {},
-): Promise<{ gexf: Uint8Array; svg: Uint8Array; png: Uint8Array; pdf: Uint8Array }> {
-  await ensureExportFontsLoaded();
+): Promise<Partial<Record<StaticExportFormat, Uint8Array>>> {
+  const result: Partial<Record<StaticExportFormat, Uint8Array>> = {};
+  if (formats.size === 0) return result;
+
   const encoder = new TextEncoder();
-  const base = prepareExportBase(graph, options);
-  const gexf = encoder.encode(buildGEXFString(base.visibleGraph));
-  const svg = encoder.encode(buildSVGString(base, graph.size, options));
-  const pngBlob = await buildPNGBlob(base, graph.size, options);
-  const png = new Uint8Array(await pngBlob.arrayBuffer());
-  const pdf = await buildPDFBytes(base, graph.size, options);
-  return { gexf, svg, png, pdf };
+  const needsVisualBase = formats.has("svg") || formats.has("png") || formats.has("pdf");
+
+  if (needsVisualBase) {
+    await ensureExportFontsLoaded();
+    const base = prepareExportBase(graph, options);
+    if (formats.has("gexf")) {
+      result.gexf = encoder.encode(buildGEXFString(base.visibleGraph));
+    }
+    if (formats.has("svg")) {
+      result.svg = encoder.encode(buildSVGString(base, graph.size, options));
+    }
+    if (formats.has("png")) {
+      const pngBlob = await buildPNGBlob(base, graph.size, options);
+      result.png = new Uint8Array(await pngBlob.arrayBuffer());
+    }
+    if (formats.has("pdf")) {
+      result.pdf = await buildPDFBytes(base, graph.size, options);
+    }
+  } else if (formats.has("gexf")) {
+    result.gexf = encoder.encode(buildGEXFString(getVisibleSubgraph(graph, options.hiddenPartitions)));
+  }
+
+  return result;
 }
 
 export function saveGEXF(graph: Graph, fileName: string, options: ExportOptions = {}): void {

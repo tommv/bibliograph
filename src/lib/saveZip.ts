@@ -2,7 +2,19 @@ import { saveAs } from "file-saver";
 import Graph from "graphology";
 
 import { buildHTMLString } from "./saveHTML";
-import { ExportOptions, buildAllStaticExports } from "./saveHelpers";
+import { ExportOptions, StaticExportFormat, buildSelectedStaticExports } from "./saveHelpers";
+import { buildListsHTMLString } from "./saveLists";
+
+export type ExportFormat = "gexf" | "svg" | "png" | "pdf" | "html" | "lists";
+
+export const EXPORT_FORMAT_OPTIONS: { id: ExportFormat; label: string; fileName: string }[] = [
+  { id: "gexf", label: "GEXF", fileName: "graph-export.gexf" },
+  { id: "svg", label: "SVG", fileName: "graph-export.svg" },
+  { id: "png", label: "PNG", fileName: "graph-export.png" },
+  { id: "pdf", label: "PDF", fileName: "graph-export.pdf" },
+  { id: "html", label: "HTML", fileName: "graph-export.html" },
+  { id: "lists", label: "LISTS", fileName: "graph-lists.html" },
+];
 
 interface ZipEntry {
   name: string;
@@ -133,27 +145,45 @@ export function buildZip(entries: ZipEntry[], date = new Date()): Uint8Array {
   return output;
 }
 
-export async function saveAllZip(
+export async function saveSelectedZip(
   graph: Graph,
+  selectedFormats: Set<ExportFormat>,
   fileName = "bibliograph-export.zip",
   options: ExportOptions = {},
 ): Promise<void> {
+  if (selectedFormats.size === 0) return;
+
   const folderName = fileName.replace(/\.zip$/i, "") || "bibliograph-export";
   const encoder = new TextEncoder();
 
-  const [{ gexf, svg, png, pdf }, htmlString] = await Promise.all([
-    buildAllStaticExports(graph, options),
-    buildHTMLString(graph, options),
-  ]);
-  const html = encoder.encode(htmlString);
+  const staticFormats = new Set<StaticExportFormat>();
+  (["gexf", "svg", "png", "pdf"] as const).forEach((fmt) => {
+    if (selectedFormats.has(fmt)) staticFormats.add(fmt);
+  });
 
-  const zipBytes = buildZip([
-    { name: `${folderName}/graph-export.gexf`, data: gexf },
-    { name: `${folderName}/graph-export.svg`, data: svg },
-    { name: `${folderName}/graph-export.png`, data: png },
-    { name: `${folderName}/graph-export.pdf`, data: pdf },
-    { name: `${folderName}/graph-export.html`, data: html },
+  const [staticExports, htmlString] = await Promise.all([
+    buildSelectedStaticExports(graph, staticFormats, options),
+    selectedFormats.has("html") ? buildHTMLString(graph, options) : Promise.resolve(null),
   ]);
 
+  const entries: ZipEntry[] = [];
+  for (const { id, fileName: entryFileName } of EXPORT_FORMAT_OPTIONS) {
+    if (!selectedFormats.has(id)) continue;
+    if (id === "gexf" || id === "svg" || id === "png" || id === "pdf") {
+      const data = staticExports[id];
+      if (data) entries.push({ name: `${folderName}/${entryFileName}`, data });
+    } else if (id === "html" && htmlString !== null) {
+      entries.push({ name: `${folderName}/${entryFileName}`, data: encoder.encode(htmlString) });
+    } else if (id === "lists") {
+      entries.push({
+        name: `${folderName}/${entryFileName}`,
+        data: encoder.encode(buildListsHTMLString(graph, options)),
+      });
+    }
+  }
+
+  if (entries.length === 0) return;
+
+  const zipBytes = buildZip(entries);
   saveAs(new Blob([zipBytes], { type: "application/zip" }), fileName);
 }

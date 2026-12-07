@@ -19,6 +19,28 @@
   margin-right: 0.5em;
 }
 
+.Viz .features .export-checkboxes {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75em;
+  margin-right: 0.75em;
+}
+
+.Viz .features .export-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3em;
+  cursor: pointer;
+  user-select: none;
+  margin: 0;
+}
+
+.Viz .features .export-checkbox input[type="checkbox"] {
+  margin: 0;
+  cursor: pointer;
+}
+
 .Viz .features .right {
   margin-left: auto;
 }

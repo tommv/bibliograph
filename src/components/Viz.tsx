@@ -15,9 +15,8 @@ import Sigma from "sigma";
 import { DEFAULT_METADATA_COLOR, FIELDS_META, LABEL_FONT_FAMILY, LABEL_FONT_WEIGHT } from "../lib/consts";
 import { HeatmapLayer, renderHeatmapLayer } from "../lib/getHeatmap";
 import { prepareLabelAdjustItems, stepLabelAdjust } from "../lib/labelAdjust";
-import { saveHTML } from "../lib/saveHTML";
-import { ExportOptions, saveGEXF, savePDF, savePNG, saveSVG } from "../lib/saveHelpers";
-import { saveAllZip } from "../lib/saveZip";
+import { ExportOptions } from "../lib/saveHelpers";
+import { EXPORT_FORMAT_OPTIONS, ExportFormat, saveSelectedZip } from "../lib/saveZip";
 import { CustomFieldTypes, DataSource, FIELD_IDS, FieldIndices, FiltersType } from "../lib/types";
 import {
   HoverPaddedNodeCircleProgram,
@@ -49,6 +48,7 @@ interface StateType {
   showHeatmap: boolean;
   isAdjustingLabels: boolean;
   isExportingZip: boolean;
+  selectedExports: Set<ExportFormat>;
 }
 
 const DURATION = 200;
@@ -81,6 +81,7 @@ class Viz extends Component<PropsType, StateType> {
     showHeatmap: this.props.initialShowHeatmap ?? false,
     isAdjustingLabels: false,
     isExportingZip: false,
+    selectedExports: new Set<ExportFormat>(EXPORT_FORMAT_OPTIONS.map((f) => f.id)),
   };
 
   constructor(props: PropsType) {
@@ -472,11 +473,25 @@ class Viz extends Component<PropsType, StateType> {
     };
   }
 
+  toggleExportFormat(format: ExportFormat): void {
+    this.setState((prev) => {
+      const next = new Set(prev.selectedExports);
+      if (next.has(format)) next.delete(format);
+      else next.add(format);
+      return { selectedExports: next };
+    });
+  }
+
   async exportZip(): Promise<void> {
-    if (this.state.isExportingZip) return;
+    if (this.state.isExportingZip || this.state.selectedExports.size === 0) return;
     this.setState({ isExportingZip: true });
     try {
-      await saveAllZip(this.props.graph, "bibliograph-export.zip", this.getExportOptions());
+      await saveSelectedZip(
+        this.props.graph,
+        this.state.selectedExports,
+        "bibliograph-export.zip",
+        this.getExportOptions(),
+      );
     } finally {
       this.setState({ isExportingZip: false });
     }
@@ -499,43 +514,25 @@ class Viz extends Component<PropsType, StateType> {
       <section className="Viz">
         <div className="features">
           <span className="download-label">Download the graph as you see it as</span>
+          <div className="export-checkboxes">
+            {EXPORT_FORMAT_OPTIONS.map(({ id, label }) => (
+              <label key={id} className="export-checkbox">
+                <input
+                  type="checkbox"
+                  checked={this.state.selectedExports.has(id)}
+                  onChange={() => this.toggleExportFormat(id)}
+                />
+                <strong>{label}</strong>
+              </label>
+            ))}
+          </div>
           <button
-            className="btn"
-            onClick={() => saveGEXF(this.props.graph, "graph-export.gexf", this.getExportOptions())}
-          >
-            <FaDownload /> <strong>GEXF</strong>
-          </button>
-          <button
-            className="btn"
-            onClick={() => saveSVG(this.props.graph, "graph-export.svg", this.getExportOptions())}
-          >
-            <FaDownload /> <strong>SVG</strong>
-          </button>
-          <button
-            className="btn"
-            onClick={() => savePNG(this.props.graph, "graph-export.png", this.getExportOptions())}
-          >
-            <FaDownload /> <strong>PNG</strong>
-          </button>
-          <button
-            className="btn"
-            onClick={() => savePDF(this.props.graph, "graph-export.pdf", this.getExportOptions())}
-          >
-            <FaDownload /> <strong>PDF</strong>
-          </button>
-          <button
-            className="btn"
-            onClick={() => saveHTML(this.props.graph, "graph-export.html", this.getExportOptions())}
-          >
-            <FaDownload /> <strong>HTML</strong>
-          </button>
-          <button
-            className="btn"
-            disabled={this.state.isExportingZip}
+            className="btn primary"
+            disabled={this.state.isExportingZip || this.state.selectedExports.size === 0}
             onClick={() => this.exportZip()}
-            title="Download a ZIP folder containing GEXF, SVG, PNG, PDF, and HTML exports"
+            title="Download a ZIP folder containing all selected export formats"
           >
-            <FaDownload /> <strong>{this.state.isExportingZip ? "ZIP..." : "ZIP (ALL)"}</strong>
+            <FaDownload /> <strong>{this.state.isExportingZip ? "DOWNLOADING..." : "DOWNLOAD"}</strong>
           </button>
           {this.props.standalone ? (
             <a className="btn right" href="https://bibliograph.it" target="_blank" rel="noopener noreferrer">
