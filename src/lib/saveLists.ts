@@ -3,7 +3,7 @@ import Graph from "graphology";
 import { keys, sortBy } from "lodash";
 
 import { DEFAULT_METADATA_COLOR, FIELDS_META } from "./consts";
-import { ExportOptions, buildExportHeaderContent } from "./saveHelpers";
+import { ExportOptions, buildExportHeaderContent, computeSectorGridBounds } from "./saveHelpers";
 import { FieldID } from "./types";
 
 const LISTS_PARTITION_ORDER: FieldID[] = [
@@ -100,23 +100,11 @@ export function buildListsHTMLString(graph: Graph, options: ExportOptions = {}):
   const visiblePartitionIds = new Set(visiblePartitions.map((p) => p.id));
 
   // Compute the bounding box matching the network displayed on screen (keeping `refs` nodes in bounds):
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
-
-  graph.forEachNode((_, attrs) => {
-    if (typeof attrs.x !== "number" || typeof attrs.y !== "number" || !isFinite(attrs.x) || !isFinite(attrs.y)) {
-      return;
-    }
-    const dataType = typeof attrs.dataType === "string" ? attrs.dataType : "";
-    if (dataType !== "refs" && hiddenPartitions?.has(dataType)) return;
-
-    if (attrs.x < minX) minX = attrs.x;
-    if (attrs.x > maxX) maxX = attrs.x;
-    if (attrs.y < minY) minY = attrs.y;
-    if (attrs.y > maxY) maxY = attrs.y;
-  });
+  const gridBounds = computeSectorGridBounds(graph, hiddenPartitions);
+  const minX = gridBounds ? gridBounds.minX : Infinity;
+  const maxX = gridBounds ? gridBounds.maxX : -Infinity;
+  const minY = gridBounds ? gridBounds.minY : Infinity;
+  const maxY = gridBounds ? gridBounds.maxY : -Infinity;
 
   const spanX = isFinite(minX) && isFinite(maxX) ? maxX - minX : 0;
   const spanY = isFinite(minY) && isFinite(maxY) ? maxY - minY : 0;

@@ -5,7 +5,7 @@ import { NodeCircleProgram, drawDiscNodeHover } from "sigma/rendering";
 import { Settings } from "sigma/settings";
 import { NodeDisplayData, PartialButFor } from "sigma/types";
 
-import { MAX_NODE_SIZE, MIN_NODE_SIZE } from "./consts";
+import { LABEL_HALO_WIDTH_PX, MAX_NODE_SIZE, MIN_NODE_SIZE } from "./consts";
 
 export function unflattenObject<T = Record<string, unknown>>(
   o: Record<string, string>,
@@ -181,9 +181,18 @@ export function drawNodeLabel(
     ? data[settings.labelColor.attribute] || settings.labelColor.color || "#000"
     : settings.labelColor.color;
 
-  context.fillStyle = color;
+  const displayLabel = truncateLabel(data.label);
+  const x = data.x + getLabelOffsetX(data.size);
+  const y = data.y + size / 3;
+
   context.font = `${weight} ${size}px ${font}`;
-  context.fillText(truncateLabel(data.label), data.x + getLabelOffsetX(data.size), data.y + size / 3);
+  context.lineJoin = "round";
+  context.miterLimit = 2;
+  context.lineWidth = LABEL_HALO_WIDTH_PX;
+  context.strokeStyle = "#ffffff";
+  context.strokeText(displayLabel, x, y);
+  context.fillStyle = color;
+  context.fillText(displayLabel, x, y);
 }
 
 export function drawNodeHover(

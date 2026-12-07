@@ -30,6 +30,7 @@ if (payload && rootEl) {
           initialLabelSizeLevel={payload.initialState.labelSizeLevel}
           initialHiddenPartitions={payload.initialState.hiddenPartitions}
           initialShowHeatmap={payload.initialState.showHeatmap}
+          initialShowGrid={payload.initialState.showGrid}
         />
       </div>
     </React.StrictMode>,

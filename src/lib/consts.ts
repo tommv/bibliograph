@@ -21,11 +21,11 @@ export async function cleanFieldValues(input: ReturnType<GetValue>): Promise<Fie
     s
       ? typeof s === "string"
         ? [
-            {
-              id: s,
-              label: s,
-            },
-          ]
+          {
+            id: s,
+            label: s,
+          },
+        ]
         : [s]
       : [],
   );
@@ -73,11 +73,11 @@ export const FIELDS_META: Record<
     getValues: (work: Work) =>
       work.primary_topic?.field
         ? [
-            {
-              id: work.primary_topic?.field.id,
-              label: work.primary_topic?.field.display_name,
-            },
-          ]
+          {
+            id: work.primary_topic?.field.id,
+            label: work.primary_topic?.field.display_name,
+          },
+        ]
         : [],
   },
   funders: {
@@ -120,11 +120,11 @@ export const FIELDS_META: Record<
     getValues: (work: Work) =>
       work.primary_topic?.subfield
         ? [
-            {
-              id: work.primary_topic?.subfield.id,
-              label: work.primary_topic?.subfield.display_name,
-            },
-          ]
+          {
+            id: work.primary_topic?.subfield.id,
+            label: work.primary_topic?.subfield.display_name,
+          },
+        ]
         : [],
   },
   topics: {
@@ -164,6 +164,8 @@ export const MAX_NODE_SIZE = 12;
 // Graph node label typography:
 export const LABEL_FONT_FAMILY = "'Roboto Condensed', sans-serif";
 export const LABEL_FONT_WEIGHT = "300";
+// Total stroke width centered on glyph outline (visible outer halo is half of this value):
+export const LABEL_HALO_WIDTH_PX = 0.5;
 
 // ForceAtlas2 setting overrides applied on top of forceAtlas2.inferSettings(...)
 export const FA2_REFS_SETTINGS_OVERRIDES: ForceAtlas2Settings = {

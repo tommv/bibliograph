@@ -79,6 +79,14 @@
   margin: 0;
 }
 
+.Viz .sigma-container canvas.grid-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
 .Viz .controls {
   position: absolute;
   top: 10px;

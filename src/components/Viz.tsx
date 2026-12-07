@@ -8,6 +8,7 @@ import {
   FaDownload,
   FaFire,
   FaRotateRight,
+  FaTableCells,
   FaTags,
 } from "react-icons/fa6";
 import Sigma from "sigma";
@@ -15,7 +16,7 @@ import Sigma from "sigma";
 import { DEFAULT_METADATA_COLOR, FIELDS_META, LABEL_FONT_FAMILY, LABEL_FONT_WEIGHT } from "../lib/consts";
 import { HeatmapLayer, renderHeatmapLayer } from "../lib/getHeatmap";
 import { prepareLabelAdjustItems, stepLabelAdjust } from "../lib/labelAdjust";
-import { ExportOptions } from "../lib/saveHelpers";
+import { ExportOptions, computeSectorGridBounds } from "../lib/saveHelpers";
 import { EXPORT_FORMAT_OPTIONS, ExportFormat, saveSelectedZip } from "../lib/saveZip";
 import { CustomFieldTypes, DataSource, FIELD_IDS, FieldIndices, FiltersType } from "../lib/types";
 import {
@@ -40,12 +41,14 @@ interface PropsType {
   initialLabelSizeLevel?: number;
   initialHiddenPartitions?: string[];
   initialShowHeatmap?: boolean;
+  initialShowGrid?: boolean;
 }
 interface StateType {
   labelDensityLevel: number;
   labelSizeLevel: number;
   hiddenPartitions: Set<string>;
   showHeatmap: boolean;
+  showGrid: boolean;
   isAdjustingLabels: boolean;
   isExportingZip: boolean;
   selectedExports: Set<ExportFormat>;
@@ -64,8 +67,10 @@ const ZOOM_FACTOR = Math.pow(1.5, 1 / 3);
 class Viz extends Component<PropsType, StateType> {
   domRoot: RefObject<HTMLDivElement> = createRef<HTMLDivElement>();
   heatmapRoot: RefObject<HTMLCanvasElement> = createRef<HTMLCanvasElement>();
+  gridCanvas: HTMLCanvasElement | null = null;
   sigma?: Sigma;
   heatmapLayer: HeatmapLayer | null = null;
+  sectorGridBounds: { minX: number; maxX: number; minY: number; maxY: number } | null = null;
   labelAdjustRafId: number | null = null;
   labelAdjustMovedAny = false;
   labelAdjustRefsMoved = false;
@@ -79,6 +84,7 @@ class Viz extends Component<PropsType, StateType> {
     labelSizeLevel: this.props.initialLabelSizeLevel ?? DEFAULT_LABEL_SIZE_LEVEL,
     hiddenPartitions: new Set<string>(this.props.initialHiddenPartitions ?? []),
     showHeatmap: this.props.initialShowHeatmap ?? false,
+    showGrid: this.props.initialShowGrid ?? false,
     isAdjustingLabels: false,
     isExportingZip: false,
     selectedExports: new Set<ExportFormat>(EXPORT_FORMAT_OPTIONS.map((f) => f.id)),
@@ -141,6 +147,10 @@ class Viz extends Component<PropsType, StateType> {
   killSigma(): void {
     this.clearLabelDensityTimer();
     this.stopLabelAdjust(false);
+    if (this.gridCanvas) {
+      this.gridCanvas.remove();
+      this.gridCanvas = null;
+    }
     if (this.sigma) {
       this.sigma.kill();
       this.sigma = undefined;
@@ -187,8 +197,20 @@ class Viz extends Component<PropsType, StateType> {
       ...getSigmaLabelSettings(this.state.labelDensityLevel),
     });
 
+    // Insert dedicated 2D canvas for the 3x3 grid above edges/heatmap and below nodes/labels:
+    const gridCanvas = document.createElement("canvas");
+    gridCanvas.className = "grid-canvas";
+    const nodesCanvas = this.sigma.getCanvases().nodes;
+    if (nodesCanvas && nodesCanvas.parentElement === this.domRoot.current) {
+      this.domRoot.current.insertBefore(gridCanvas, nodesCanvas);
+    } else {
+      this.domRoot.current.appendChild(gridCanvas);
+    }
+    this.gridCanvas = gridCanvas;
+
     this.sigma.on("afterRender", () => {
       this.drawHeatmapLayer();
+      this.drawGridLayer();
     });
 
     if (typeof document !== "undefined" && document.fonts) {
@@ -224,23 +246,79 @@ class Viz extends Component<PropsType, StateType> {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
 
-    if (!sigma || !this.state.showHeatmap) {
+    if (!sigma) {
       return;
     }
 
-    if (!this.heatmapLayer) {
-      this.heatmapLayer = renderHeatmapLayer(this.props.graph);
+    if (this.state.showHeatmap) {
+      if (!this.heatmapLayer) {
+        this.heatmapLayer = renderHeatmapLayer(this.props.graph);
+      }
+      if (this.heatmapLayer) {
+        const { canvas: offscreen, bounds } = this.heatmapLayer;
+        const topLeft = sigma.graphToViewport({ x: bounds.minX, y: bounds.maxY });
+        const bottomRight = sigma.graphToViewport({ x: bounds.maxX, y: bounds.minY });
+
+        const drawW = bottomRight.x - topLeft.x;
+        const drawH = bottomRight.y - topLeft.y;
+        if (drawW > 0 && drawH > 0) {
+          ctx.drawImage(offscreen, topLeft.x, topLeft.y, drawW, drawH);
+        }
+      }
     }
-    if (!this.heatmapLayer) return;
+  }
+  drawGridLayer(): void {
+    const canvas = this.gridCanvas;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
 
-    const { canvas: offscreen, bounds } = this.heatmapLayer;
-    const topLeft = sigma.graphToViewport({ x: bounds.minX, y: bounds.maxY });
-    const bottomRight = sigma.graphToViewport({ x: bounds.maxX, y: bounds.minY });
+    const sigma = this.sigma;
+    const width = sigma ? sigma.getDimensions().width : canvas.clientWidth;
+    const height = sigma ? sigma.getDimensions().height : canvas.clientHeight;
+    const dpr = window.devicePixelRatio || 1;
+    const pixelWidth = Math.max(1, Math.round(width * dpr));
+    const pixelHeight = Math.max(1, Math.round(height * dpr));
 
-    const drawW = bottomRight.x - topLeft.x;
-    const drawH = bottomRight.y - topLeft.y;
-    if (drawW > 0 && drawH > 0) {
-      ctx.drawImage(offscreen, topLeft.x, topLeft.y, drawW, drawH);
+    if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+      canvas.width = pixelWidth;
+      canvas.height = pixelHeight;
+    }
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+
+    if (!sigma || !this.state.showGrid) {
+      return;
+    }
+
+    if (!this.sectorGridBounds) {
+      this.sectorGridBounds = computeSectorGridBounds(this.props.graph, this.state.hiddenPartitions);
+    }
+    if (!this.sectorGridBounds) return;
+
+    const { minX, maxX, minY, maxY } = this.sectorGridBounds;
+    const topLeft = sigma.graphToViewport({ x: minX, y: maxY });
+    const bottomRight = sigma.graphToViewport({ x: maxX, y: minY });
+    const gridW = bottomRight.x - topLeft.x;
+    const gridH = bottomRight.y - topLeft.y;
+
+    if (gridW > 0 && gridH > 0) {
+      ctx.save();
+      ctx.strokeStyle = "rgba(0, 0, 0, 0.3)";
+      ctx.lineWidth = 1;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      for (let i = 0; i <= 3; i++) {
+        const gx = topLeft.x + (gridW * i) / 3;
+        ctx.moveTo(gx, topLeft.y);
+        ctx.lineTo(gx, bottomRight.y);
+        const gy = topLeft.y + (gridH * i) / 3;
+        ctx.moveTo(topLeft.x, gy);
+        ctx.lineTo(bottomRight.x, gy);
+      }
+      ctx.stroke();
+      ctx.restore();
     }
   }
   toggleHeatmap(): void {
@@ -255,6 +333,14 @@ class Viz extends Component<PropsType, StateType> {
           });
         }
         this.drawHeatmapLayer();
+      },
+    );
+  }
+  toggleGrid(): void {
+    this.setState(
+      (prevState) => ({ showGrid: !prevState.showGrid }),
+      () => {
+        this.drawGridLayer();
       },
     );
   }
@@ -285,8 +371,9 @@ class Viz extends Component<PropsType, StateType> {
     const center = this.getGraphCenter();
     if (!center) return;
 
-    // Invalidate cached heatmap before updating coordinates so next render recomputes it:
+    // Invalidate cached heatmap and sector grid before updating coordinates so next render recomputes them:
     this.heatmapLayer = null;
+    this.sectorGridBounds = null;
 
     this.props.graph.updateEachNodeAttributes(
       (_, attrs) => {
@@ -369,6 +456,7 @@ class Viz extends Component<PropsType, StateType> {
       });
       if (movedCount > 0) {
         this.labelAdjustMovedAny = true;
+        this.sectorGridBounds = null;
       }
       if (refsMoved) {
         this.labelAdjustRefsMoved = true;
@@ -398,6 +486,9 @@ class Viz extends Component<PropsType, StateType> {
         return { hiddenPartitions };
       },
       () => {
+        if (partition !== "refs") {
+          this.sectorGridBounds = null;
+        }
         if (!this.sigma) return;
 
         const affectedNodes = this.nodesByPartition.get(partition) || [];
@@ -461,11 +552,15 @@ class Viz extends Component<PropsType, StateType> {
   }
 
   getExportOptions(): ExportOptions {
+    const sigma = this.sigma;
+    const screenPxPerGraphUnit = sigma ? sigma.getGraphToViewportRatio() * sigma.getCamera().ratio : undefined;
     return {
       hiddenPartitions: this.state.hiddenPartitions,
       showHeatmap: this.state.showHeatmap,
+      showGrid: this.state.showGrid,
       labelDensityLevel: this.state.labelDensityLevel,
       labelSizeLevel: this.state.labelSizeLevel,
+      screenPxPerGraphUnit,
       filters: this.props.filters,
       customFields: this.props.customFields,
       source: this.props.source,
@@ -599,6 +694,19 @@ class Viz extends Component<PropsType, StateType> {
                 aria-label={this.state.isAdjustingLabels ? "Stop label adjust" : "Adjust overlapping labels (2s)"}
               >
                 <FaTags />
+              </button>
+            </span>
+            <span
+              className="btn-wrapper"
+              data-tooltip={this.state.showGrid ? "Hide 3×3 lists grid" : "Show 3×3 lists grid"}
+            >
+              <button
+                className={`btn${this.state.showGrid ? " primary" : ""}`}
+                onClick={() => this.toggleGrid()}
+                aria-pressed={this.state.showGrid}
+                aria-label={this.state.showGrid ? "Hide 3×3 lists grid" : "Show 3×3 lists grid"}
+              >
+                <FaTableCells />
               </button>
             </span>
           </div>

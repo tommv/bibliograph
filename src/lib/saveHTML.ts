@@ -83,6 +83,7 @@ export async function buildHTMLString(graph: Graph, options: ExportOptions = {})
       labelSizeLevel: options.labelSizeLevel ?? DEFAULT_LABEL_SIZE_LEVEL,
       hiddenPartitions: options.hiddenPartitions ? Array.from(options.hiddenPartitions) : [],
       showHeatmap: !!options.showHeatmap,
+      showGrid: !!options.showGrid,
     },
   };
 

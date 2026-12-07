@@ -253,7 +253,7 @@ export function renderHeatmapLayer(
     maxDimension = 768,
     quantizationColors = 8,
     min255Color = 255,
-    max255Color = 135,
+    max255Color = 160,
     spreadRadiusRatio = 0.05,
   }: {
     maxDimension?: number;

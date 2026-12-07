@@ -4,7 +4,13 @@ import { write } from "graphology-gexf/browser";
 import { subgraph } from "graphology-operators";
 import { keys, sortBy } from "lodash";
 
-import { DEFAULT_METADATA_COLOR, FIELDS_META, LABEL_FONT_FAMILY, LABEL_FONT_WEIGHT } from "./consts";
+import {
+  DEFAULT_METADATA_COLOR,
+  FIELDS_META,
+  LABEL_FONT_FAMILY,
+  LABEL_FONT_WEIGHT,
+  LABEL_HALO_WIDTH_PX,
+} from "./consts";
 import { HeatmapLayer, renderHeatmapLayer } from "./getHeatmap";
 import { CustomFieldTypes, DataSource, FIELD_IDS, FiltersType } from "./types";
 import {
@@ -19,8 +25,11 @@ import {
 export interface ExportOptions {
   hiddenPartitions?: Set<string>;
   showHeatmap?: boolean;
+  showGrid?: boolean;
   labelDensityLevel?: number;
   labelSizeLevel?: number;
+  /** Unzoomed CSS pixels per graph coordinate unit from the live Sigma viewport. */
+  screenPxPerGraphUnit?: number;
   filters?: FiltersType;
   customFields?: CustomFieldTypes;
   source?: DataSource;
@@ -84,11 +93,13 @@ interface ProjectedScene {
   graphTop: number;
   graphHeight: number;
   exportScale: number;
+  graphPixelScale: number;
   nodes: (PositionedNode & { px: number; py: number; radius: number })[];
   nodeById: Map<string, PositionedNode & { px: number; py: number; radius: number }>;
   edges: { source: string; target: string; size: number }[];
   edgeOpacity: number;
   heatmapRect: { canvas: HTMLCanvasElement; x: number; y: number; width: number; height: number } | null;
+  sectorGridRect: { x: number; y: number; width: number; height: number } | null;
   labeledNodes: (PositionedNode & { px: number; py: number; radius: number; fontSize: number; displayLabel: string })[];
   header: HeaderLayout | null;
   footer: FooterLayout | null;
@@ -505,6 +516,29 @@ function layoutFooter(width: number, exportScale: number, legendEntries: LegendE
   };
 }
 
+export function computeSectorGridBounds(graph: Graph, hiddenPartitions?: Set<string>): ExportBounds | null {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+
+  graph.forEachNode((_, attrs) => {
+    if (typeof attrs.x !== "number" || typeof attrs.y !== "number" || !isFinite(attrs.x) || !isFinite(attrs.y)) {
+      return;
+    }
+    const dataType = typeof attrs.dataType === "string" ? attrs.dataType : "";
+    if (dataType !== "refs" && hiddenPartitions?.has(dataType)) return;
+
+    if (attrs.x < minX) minX = attrs.x;
+    if (attrs.x > maxX) maxX = attrs.x;
+    if (attrs.y < minY) minY = attrs.y;
+    if (attrs.y > maxY) maxY = attrs.y;
+  });
+
+  if (!isFinite(minX) || !isFinite(minY)) return null;
+  return { minX, maxX, minY, maxY };
+}
+
 function getVisibleSubgraph(graph: Graph, hiddenPartitions?: Set<string>): Graph {
   if (!hiddenPartitions || hiddenPartitions.size === 0) return graph;
   // Toggling `refs` hides only reference labels; ref nodes, edges, and heatmap stay visible:
@@ -531,11 +565,23 @@ function escapeXml(value: string): string {
     .replace(/'/g, "&apos;");
 }
 
+function resolveScreenPxPerGraphUnit(baseWidth: number, baseHeight: number, options: ExportOptions): number {
+  if (
+    typeof options.screenPxPerGraphUnit === "number" &&
+    isFinite(options.screenPxPerGraphUnit) &&
+    options.screenPxPerGraphUnit > 0
+  ) {
+    return options.screenPxPerGraphUnit;
+  }
+  const baseSpan = Math.max(baseWidth, baseHeight) || 1;
+  return REFERENCE_VIEWPORT_SIZE / baseSpan;
+}
+
 function computeGraphBounds(
   nodes: PositionedNode[],
   heatmapLayer: HeatmapLayer | null,
   options: ExportOptions = {},
-): ExportBounds | null {
+): { bounds: ExportBounds | null; screenPxPerGraphUnit: number } {
   let baseMinX = Infinity;
   let baseMaxX = -Infinity;
   let baseMinY = Infinity;
@@ -555,15 +601,24 @@ function computeGraphBounds(
     if (heatmapLayer.bounds.maxY > baseMaxY) baseMaxY = heatmapLayer.bounds.maxY;
   }
 
-  if (!isFinite(baseMinX) || !isFinite(baseMinY)) return null;
+  if (!isFinite(baseMinX) || !isFinite(baseMinY)) {
+    return { bounds: null, screenPxPerGraphUnit: 1 };
+  }
+
+  const screenPxPerGraphUnit = resolveScreenPxPerGraphUnit(baseMaxX - baseMinX, baseMaxY - baseMinY, options);
+  const graphUnitsPerScreenPx = 1 / screenPxPerGraphUnit;
 
   const labelDensityLevel = options.labelDensityLevel ?? DEFAULT_LABEL_DENSITY_LEVEL;
   const labelSizeScale = (options.labelSizeLevel ?? DEFAULT_LABEL_SIZE_LEVEL) / 100;
   const { labelRenderedSizeThreshold } = getSigmaLabelSettings(labelDensityLevel);
   const includeLabels = labelDensityLevel > 0;
 
-  // Pre-measure candidate label extents in reference viewport pixels (exportScale = 1):
-  const nodeExtents = nodes.map((node) => {
+  let minX = baseMinX;
+  let maxX = baseMaxX;
+  let minY = baseMinY;
+  let maxY = baseMaxY;
+
+  for (const node of nodes) {
     let leftPx = -node.size;
     let rightPx = node.size;
     let topPx = node.size;
@@ -580,34 +635,14 @@ function computeGraphBounds(
       if (fontSize * 0.45 > bottomPx) bottomPx = fontSize * 0.45;
     }
 
-    return { x: node.x, y: node.y, leftPx, rightPx, topPx, bottomPx };
-  });
-
-  // Expand graph bounds iteratively to account for node radii and label widths (especially on the right):
-  let minX = baseMinX;
-  let maxX = baseMaxX;
-  let minY = baseMinY;
-  let maxY = baseMaxY;
-
-  for (let pass = 0; pass < 2; pass++) {
-    const span = Math.max(maxX - minX, maxY - minY) || 1;
-    const graphUnitsPerRefPx = span / REFERENCE_VIEWPORT_SIZE;
-
-    minX = baseMinX;
-    maxX = baseMaxX;
-    minY = baseMinY;
-    maxY = baseMaxY;
-
-    for (const ext of nodeExtents) {
-      const l = ext.x + ext.leftPx * graphUnitsPerRefPx;
-      const r = ext.x + ext.rightPx * graphUnitsPerRefPx;
-      const t = ext.y + ext.topPx * graphUnitsPerRefPx;
-      const b = ext.y - ext.bottomPx * graphUnitsPerRefPx;
-      if (l < minX) minX = l;
-      if (r > maxX) maxX = r;
-      if (t > maxY) maxY = t;
-      if (b < minY) minY = b;
-    }
+    const l = node.x + leftPx * graphUnitsPerScreenPx;
+    const r = node.x + rightPx * graphUnitsPerScreenPx;
+    const t = node.y + topPx * graphUnitsPerScreenPx;
+    const b = node.y - bottomPx * graphUnitsPerScreenPx;
+    if (l < minX) minX = l;
+    if (r > maxX) maxX = r;
+    if (t > maxY) maxY = t;
+    if (b < minY) minY = b;
   }
 
   const rawWidth = maxX - minX;
@@ -616,10 +651,13 @@ function computeGraphBounds(
   const padY = (rawHeight || 1) * VERTICAL_PADDING_RATIO;
 
   return {
-    minX: minX - padX,
-    maxX: maxX + padX,
-    minY: minY - padY,
-    maxY: maxY + padY,
+    bounds: {
+      minX: minX - padX,
+      maxX: maxX + padX,
+      minY: minY - padY,
+      maxY: maxY + padY,
+    },
+    screenPxPerGraphUnit,
   };
 }
 
@@ -655,6 +693,7 @@ function projectScene(
   visibleGraph: Graph,
   nodes: PositionedNode[],
   bounds: ExportBounds | null,
+  screenPxPerGraphUnit: number,
   heatmapLayer: HeatmapLayer | null,
   width: number,
   graphHeight: number,
@@ -678,11 +717,13 @@ function projectScene(
       graphTop,
       graphHeight,
       exportScale,
+      graphPixelScale: exportScale,
       nodes: [],
       nodeById: new Map(),
       edges: [],
       edgeOpacity,
       heatmapRect: null,
+      sectorGridRect: null,
       labeledNodes: [],
       header,
       footer,
@@ -704,12 +745,14 @@ function projectScene(
   };
 
   let proj = computeProjection(activeBounds);
+  // Match on-screen visual proportions: export pixels per screen CSS pixel = proj.scale / screenPxPerGraphUnit
+  let graphPixelScale = screenPxPerGraphUnit > 0 ? proj.scale / screenPxPerGraphUnit : exportScale;
 
   const projectedNodes = nodes.map((node) => ({
     ...node,
     px: proj.toPxX(node.x),
     py: proj.toPxY(node.y),
-    radius: Math.max(1, node.size * exportScale),
+    radius: Math.max(1, node.size * graphPixelScale),
   }));
 
   const nodeById = new Map<string, (typeof projectedNodes)[number]>();
@@ -717,7 +760,7 @@ function projectScene(
     nodeById.set(node.id, node);
   }
 
-  const edges: { source: string; target: string; size: number }[] = [];
+  const edges: { source: string; target: string; baseSize: number; size: number }[] = [];
   if (!showHeatmap) {
     visibleGraph.forEachEdge((_, attrs, source, target) => {
       if (nodeById.has(source) && nodeById.has(target)) {
@@ -725,7 +768,8 @@ function projectScene(
         edges.push({
           source,
           target,
-          size: Math.max(0.3, baseSize * EXPORT_EDGE_WIDTH_RATIO * exportScale),
+          baseSize,
+          size: Math.max(0.3, baseSize * EXPORT_EDGE_WIDTH_RATIO * graphPixelScale),
         });
       }
     });
@@ -746,12 +790,27 @@ function projectScene(
     };
   }
 
+  const sectorGridBounds = options.showGrid ? computeSectorGridBounds(visibleGraph, options.hiddenPartitions) : null;
+  let sectorGridRect: ProjectedScene["sectorGridRect"] = null;
+  if (sectorGridBounds) {
+    const x1 = proj.toPxX(sectorGridBounds.minX);
+    const y1 = proj.toPxY(sectorGridBounds.maxY);
+    const x2 = proj.toPxX(sectorGridBounds.maxX);
+    const y2 = proj.toPxY(sectorGridBounds.minY);
+    sectorGridRect = {
+      x: x1,
+      y: y1,
+      width: x2 - x1,
+      height: y2 - y1,
+    };
+  }
+
   // Select labels matching Sigma's label density grid & size threshold:
   const labeledNodes: ProjectedScene["labeledNodes"] = [];
   if (labelDensityLevel > 0) {
     const { labelDensity, labelRenderedSizeThreshold } = getSigmaLabelSettings(labelDensityLevel);
     const maxPerCell = Math.ceil(labelDensity);
-    const cellSize = 100 * exportScale;
+    const cellSize = 100 * graphPixelScale;
 
     if (maxPerCell > 0) {
       const cells = new Map<string, (typeof projectedNodes)[number][]>();
@@ -770,7 +829,7 @@ function projectScene(
           const node = bucket[i];
           labeledNodes.push({
             ...node,
-            fontSize: getProportionalLabelSize(node.size, labelSizeScale) * exportScale,
+            fontSize: getProportionalLabelSize(node.size, labelSizeScale) * graphPixelScale,
             displayLabel: truncateLabel(node.label!),
           });
         }
@@ -780,10 +839,12 @@ function projectScene(
 
   // Guarantee no rendered label or node overflows the graph box (e.g., on PDF or at large label sizes):
   if (labeledNodes.length > 0) {
-    const labelMetrics = labeledNodes.map((node) => ({
-      offsetX: getLabelOffsetX(node.size, exportScale),
-      width: measureLabelTextWidth(node.displayLabel, node.fontSize),
-    }));
+    const computeLabelMetrics = (scale: number) =>
+      labeledNodes.map((node) => ({
+        offsetX: getLabelOffsetX(node.size, scale),
+        width: measureLabelTextWidth(node.displayLabel, node.fontSize),
+      }));
+    let labelMetrics = computeLabelMetrics(graphPixelScale);
     const marginX = Math.max(8, 12 * exportScale);
     const marginY = Math.max(4, 5 * exportScale);
 
@@ -835,14 +896,23 @@ function projectScene(
       activeBounds.minY -= overflowBottom / proj.scale;
 
       proj = computeProjection(activeBounds);
+      graphPixelScale = screenPxPerGraphUnit > 0 ? proj.scale / screenPxPerGraphUnit : exportScale;
+
       for (const node of projectedNodes) {
         node.px = proj.toPxX(node.x);
         node.py = proj.toPxY(node.y);
+        node.radius = Math.max(1, node.size * graphPixelScale);
+      }
+      for (const edge of edges) {
+        edge.size = Math.max(0.3, edge.baseSize * EXPORT_EDGE_WIDTH_RATIO * graphPixelScale);
       }
       for (const node of labeledNodes) {
         node.px = proj.toPxX(node.x);
         node.py = proj.toPxY(node.y);
+        node.radius = Math.max(1, node.size * graphPixelScale);
+        node.fontSize = getProportionalLabelSize(node.size, labelSizeScale) * graphPixelScale;
       }
+      labelMetrics = computeLabelMetrics(graphPixelScale);
       if (showHeatmap && heatmapLayer && heatmapRect) {
         const x1 = proj.toPxX(heatmapLayer.bounds.minX);
         const y1 = proj.toPxY(heatmapLayer.bounds.maxY);
@@ -853,6 +923,16 @@ function projectScene(
         heatmapRect.width = x2 - x1;
         heatmapRect.height = y2 - y1;
       }
+      if (sectorGridBounds && sectorGridRect) {
+        const x1 = proj.toPxX(sectorGridBounds.minX);
+        const y1 = proj.toPxY(sectorGridBounds.maxY);
+        const x2 = proj.toPxX(sectorGridBounds.maxX);
+        const y2 = proj.toPxY(sectorGridBounds.minY);
+        sectorGridRect.x = x1;
+        sectorGridRect.y = y1;
+        sectorGridRect.width = x2 - x1;
+        sectorGridRect.height = y2 - y1;
+      }
     }
   }
 
@@ -862,11 +942,13 @@ function projectScene(
     graphTop,
     graphHeight,
     exportScale,
+    graphPixelScale,
     nodes: projectedNodes,
     nodeById,
     edges,
     edgeOpacity,
     heatmapRect,
+    sectorGridRect,
     labeledNodes,
     header,
     footer,
@@ -1004,6 +1086,26 @@ function renderSceneToCanvas(scene: ProjectedScene): HTMLCanvasElement {
     }
   }
 
+  // 1b. Optional 3x3 lists sector grid:
+  if (scene.sectorGridRect && scene.sectorGridRect.width > 0 && scene.sectorGridRect.height > 0) {
+    const g = scene.sectorGridRect;
+    ctx.save();
+    ctx.strokeStyle = "rgba(110, 110, 110, 0.75)";
+    ctx.lineWidth = Math.max(1, 1.25 * scene.exportScale);
+    ctx.setLineDash([6 * scene.exportScale, 4 * scene.exportScale]);
+    ctx.beginPath();
+    for (let i = 0; i <= 3; i++) {
+      const gx = g.x + (g.width * i) / 3;
+      ctx.moveTo(gx, g.y);
+      ctx.lineTo(gx, g.y + g.height);
+      const gy = g.y + (g.height * i) / 3;
+      ctx.moveTo(g.x, gy);
+      ctx.lineTo(g.x + g.width, gy);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
   // 2. Nodes:
   for (const node of scene.nodes) {
     ctx.fillStyle = node.color;
@@ -1014,13 +1116,16 @@ function renderSceneToCanvas(scene: ProjectedScene): HTMLCanvasElement {
 
   // 3. Labels:
   ctx.fillStyle = "#000000";
+  ctx.strokeStyle = "#ffffff";
+  ctx.lineJoin = "round";
+  ctx.miterLimit = 2;
+  ctx.lineWidth = LABEL_HALO_WIDTH_PX * scene.graphPixelScale;
   for (const node of scene.labeledNodes) {
+    const lx = node.px + getLabelOffsetX(node.size, scene.graphPixelScale);
+    const ly = node.py + node.fontSize / 3;
     ctx.font = `${LABEL_FONT_WEIGHT} ${node.fontSize}px ${LABEL_FONT_FAMILY}`;
-    ctx.fillText(
-      node.displayLabel,
-      node.px + getLabelOffsetX(node.size, scene.exportScale),
-      node.py + node.fontSize / 3,
-    );
+    ctx.strokeText(node.displayLabel, lx, ly);
+    ctx.fillText(node.displayLabel, lx, ly);
   }
   ctx.restore();
 
@@ -1114,6 +1219,25 @@ function renderSceneToSVG(scene: ProjectedScene): string {
     parts.push(`<g id="edges">${edgeParts.join("")}</g>`);
   }
 
+  // 1b. Optional 3x3 lists sector grid:
+  if (scene.sectorGridRect && scene.sectorGridRect.width > 0 && scene.sectorGridRect.height > 0) {
+    const g = scene.sectorGridRect;
+    const gridLineWidth = Math.max(1, 1.25 * scene.exportScale).toFixed(2);
+    const dashArray = `${(6 * scene.exportScale).toFixed(2)} ${(4 * scene.exportScale).toFixed(2)}`;
+    const gridLines: string[] = [];
+    for (let i = 0; i <= 3; i++) {
+      const gx = (g.x + (g.width * i) / 3).toFixed(2);
+      gridLines.push(
+        `<line x1="${gx}" y1="${g.y.toFixed(2)}" x2="${gx}" y2="${(g.y + g.height).toFixed(2)}" stroke="#6e6e6e" stroke-opacity="0.75" stroke-width="${gridLineWidth}" stroke-dasharray="${dashArray}" />`,
+      );
+      const gy = (g.y + (g.height * i) / 3).toFixed(2);
+      gridLines.push(
+        `<line x1="${g.x.toFixed(2)}" y1="${gy}" x2="${(g.x + g.width).toFixed(2)}" y2="${gy}" stroke="#6e6e6e" stroke-opacity="0.75" stroke-width="${gridLineWidth}" stroke-dasharray="${dashArray}" />`,
+      );
+    }
+    parts.push(`<g id="sector-grid">${gridLines.join("")}</g>`);
+  }
+
   // 2. Nodes:
   const nodeParts = scene.nodes.map(
     (node) =>
@@ -1122,11 +1246,14 @@ function renderSceneToSVG(scene: ProjectedScene): string {
   parts.push(`<g id="nodes">${nodeParts.join("")}</g>`);
 
   // 3. Labels:
+  const labelHaloWidth = (LABEL_HALO_WIDTH_PX * scene.graphPixelScale).toFixed(2);
   const labelParts = scene.labeledNodes.map(
     (node) =>
-      `<text x="${(node.px + getLabelOffsetX(node.size, scene.exportScale)).toFixed(2)}" y="${(node.py + node.fontSize / 3).toFixed(2)}" font-family="${LABEL_FONT_FAMILY}" font-weight="${LABEL_FONT_WEIGHT}" font-size="${node.fontSize.toFixed(2)}" fill="#000000">${escapeXml(node.displayLabel)}</text>`,
+      `<text x="${(node.px + getLabelOffsetX(node.size, scene.graphPixelScale)).toFixed(2)}" y="${(node.py + node.fontSize / 3).toFixed(2)}" font-family="${LABEL_FONT_FAMILY}" font-weight="${LABEL_FONT_WEIGHT}" font-size="${node.fontSize.toFixed(2)}" fill="#000000">${escapeXml(node.displayLabel)}</text>`,
   );
-  parts.push(`<g id="labels">${labelParts.join("")}</g>`);
+  parts.push(
+    `<g id="labels" stroke="#ffffff" stroke-width="${labelHaloWidth}" stroke-linejoin="round" paint-order="stroke fill" style="paint-order: stroke fill;">${labelParts.join("")}</g>`,
+  );
   parts.push(`</g>`);
 
   // 4. Footer:
@@ -1258,6 +1385,7 @@ interface PreparedExportBase {
   nodes: PositionedNode[];
   heatmapLayer: HeatmapLayer | null;
   bounds: ExportBounds | null;
+  screenPxPerGraphUnit: number;
   legendEntries: LegendEntry[];
   recordsCount?: number;
 }
@@ -1266,11 +1394,11 @@ function prepareExportBase(graph: Graph, options: ExportOptions = {}): PreparedE
   const visibleGraph = getVisibleSubgraph(graph, options.hiddenPartitions);
   const nodes = extractVisibleNodes(visibleGraph, options.hiddenPartitions);
   const heatmapLayer = options.showHeatmap ? renderHeatmapLayer(visibleGraph, { maxDimension: 2048 }) : null;
-  const bounds = computeGraphBounds(nodes, heatmapLayer, options);
+  const { bounds, screenPxPerGraphUnit } = computeGraphBounds(nodes, heatmapLayer, options);
   const legendEntries = buildLegendEntries(visibleGraph, options);
   const rawEntriesCount = graph.getAttribute("entriescount");
   const recordsCount = typeof rawEntriesCount === "number" && isFinite(rawEntriesCount) ? rawEntriesCount : undefined;
-  return { visibleGraph, nodes, heatmapLayer, bounds, legendEntries, recordsCount };
+  return { visibleGraph, nodes, heatmapLayer, bounds, screenPxPerGraphUnit, legendEntries, recordsCount };
 }
 
 function buildGEXFString(visibleGraph: Graph): string {
@@ -1290,6 +1418,7 @@ function buildSVGString(base: PreparedExportBase, totalEdgeCount: number, option
     base.visibleGraph,
     base.nodes,
     base.bounds,
+    base.screenPxPerGraphUnit,
     base.heatmapLayer,
     width,
     graphHeight,
@@ -1318,6 +1447,7 @@ async function buildPNGBlob(
     base.visibleGraph,
     base.nodes,
     base.bounds,
+    base.screenPxPerGraphUnit,
     base.heatmapLayer,
     width,
     graphHeight,
@@ -1363,6 +1493,7 @@ async function buildPDFBytes(
     base.visibleGraph,
     base.nodes,
     base.bounds,
+    base.screenPxPerGraphUnit,
     base.heatmapLayer,
     imgPxWidth,
     graphHeight,

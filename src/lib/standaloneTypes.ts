@@ -14,6 +14,7 @@ export interface StandaloneExportPayload {
     labelSizeLevel?: number;
     hiddenPartitions: string[];
     showHeatmap: boolean;
+    showGrid?: boolean;
   };
 }
 
