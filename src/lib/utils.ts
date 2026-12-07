@@ -1,9 +1,11 @@
 import { wait } from "@ouestware/async";
 import JSON5 from "json5";
 import { forEach, isPlainObject } from "lodash";
-import { drawDiscNodeHover, drawDiscNodeLabel } from "sigma/rendering";
+import { NodeCircleProgram, drawDiscNodeHover } from "sigma/rendering";
 import { Settings } from "sigma/settings";
 import { NodeDisplayData, PartialButFor } from "sigma/types";
+
+import { MAX_NODE_SIZE, MIN_NODE_SIZE } from "./consts";
 
 export function unflattenObject<T = Record<string, unknown>>(
   o: Record<string, string>,
@@ -65,13 +67,33 @@ export function unflattenObject<T = Record<string, unknown>>(
 }
 
 const LABEL_SIZE_RATIO = 2;
-const MIN_LABEL_SIZE = 5;
-const MAX_LABEL_SIZE = 18;
-const MAX_DISPLAY_LABEL_LENGTH = 25;
+const MIN_LABEL_SIZE = 4;
+const MAX_LABEL_SIZE = 11;
+const HOVER_LABEL_SIZE = 14;
+const MAX_DISPLAY_LABEL_LENGTH = 28;
+const NODE_HOVER_PADDING_PX = 3;
+
+export class HoverPaddedNodeCircleProgram extends NodeCircleProgram {
+  getDefinition() {
+    const def = super.getDefinition();
+    const paddedSizeLine = `#ifdef PICKING_MODE
+  float size = a_size > 0.0 ? (a_size / u_sizeRatio + ${NODE_HOVER_PADDING_PX.toFixed(1)}) * u_correctionRatio * 4.0 : 0.0;
+  #else
+  float size = a_size * u_correctionRatio / u_sizeRatio * 4.0;
+  #endif`;
+    return {
+      ...def,
+      VERTEX_SHADER_SOURCE: def.VERTEX_SHADER_SOURCE.replace(
+        "float size = a_size * u_correctionRatio / u_sizeRatio * 4.0;",
+        paddedSizeLine,
+      ),
+    };
+  }
+}
 
 const MIN_EDGE_OPACITY_COUNT = 1000;
 const MAX_EDGE_OPACITY_COUNT = 500000;
-const MIN_SIGMA_EDGE_OPACITY = 0.35;
+const MIN_SIGMA_EDGE_OPACITY = 0.5;
 const MAX_SIGMA_EDGE_OPACITY = 0.85;
 
 export function getEdgeOpacity(
@@ -92,6 +114,20 @@ export function getProportionalLabelSize(nodeSize: number, scale = 1): number {
   return Math.max(MIN_LABEL_SIZE, Math.min(MAX_LABEL_SIZE, nodeSize * LABEL_SIZE_RATIO)) * scale;
 }
 
+/**
+ * Returns the horizontal offset from a node's center to the start of its label:
+ * - At `nodeSize <= MIN_NODE_SIZE`: starts 1px past the right border (`+nodeSize + 1`).
+ * - At `nodeSize >= MAX_NODE_SIZE`: starts at the left border (`-nodeSize`).
+ * - Smoothly interpolated in between.
+ */
+export function getLabelOffsetX(nodeSize: number, exportScale = 1): number {
+  const span = MAX_NODE_SIZE - MIN_NODE_SIZE;
+  const t = span > 0 ? Math.max(0, Math.min(1, (nodeSize - MIN_NODE_SIZE) / span)) : 0;
+  const rightEdgeOffset = nodeSize + 1;
+  const leftEdgeOffset = -nodeSize;
+  return (rightEdgeOffset + t * (leftEdgeOffset - rightEdgeOffset)) * exportScale;
+}
+
 export function getSigmaLabelSettings(level: number): {
   labelDensity: number;
   labelRenderedSizeThreshold: number;
@@ -109,11 +145,25 @@ export function getSigmaLabelSettings(level: number): {
   };
 }
 
+function stripParentheses(label: string): string {
+  let cleaned = label;
+  while (/\([^()]*\)/.test(cleaned)) {
+    cleaned = cleaned.replace(/\([^()]*\)/g, "");
+  }
+  cleaned = cleaned
+    .replace(/\([^)]*$/, "")
+    .replace(/\s+([,.;:!?])/g, "$1")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  return cleaned || label;
+}
+
 export function truncateLabel(label: string, minLength = MAX_DISPLAY_LABEL_LENGTH): string {
-  if (label.length <= minLength) return label;
-  const cutIndex = label.indexOf(" ", minLength);
-  if (cutIndex === -1 || label.slice(cutIndex).trim().length === 0) return label;
-  return `${label.slice(0, cutIndex)}...`;
+  const cleaned = stripParentheses(label);
+  if (cleaned.length <= minLength) return cleaned;
+  const cutIndex = cleaned.indexOf(" ", minLength);
+  if (cutIndex === -1 || cleaned.slice(cutIndex).trim().length === 0) return cleaned;
+  return `${cleaned.slice(0, cutIndex)}...`;
 }
 
 export function drawNodeLabel(
@@ -122,28 +172,31 @@ export function drawNodeLabel(
   settings: Settings,
   labelSizeScale = 1,
 ) {
-  drawDiscNodeLabel(
-    context,
-    { ...data, label: data.label ? truncateLabel(data.label) : data.label },
-    {
-      ...settings,
-      labelSize: getProportionalLabelSize(data.size, labelSizeScale),
-    },
-  );
+  if (!data.label) return;
+
+  const size = getProportionalLabelSize(data.size, labelSizeScale);
+  const font = settings.labelFont;
+  const weight = settings.labelWeight;
+  const color = settings.labelColor.attribute
+    ? data[settings.labelColor.attribute] || settings.labelColor.color || "#000"
+    : settings.labelColor.color;
+
+  context.fillStyle = color;
+  context.font = `${weight} ${size}px ${font}`;
+  context.fillText(truncateLabel(data.label), data.x + getLabelOffsetX(data.size), data.y + size / 3);
 }
 
 export function drawNodeHover(
   context: CanvasRenderingContext2D,
   data: PartialButFor<NodeDisplayData, "x" | "y" | "size" | "label" | "color">,
   settings: Settings,
-  labelSizeScale = 1,
 ) {
   drawDiscNodeHover(
     context,
     { ...data, label: data.label || data.allLabel },
     {
       ...settings,
-      labelSize: Math.max(settings.labelSize * labelSizeScale, getProportionalLabelSize(data.size, labelSizeScale)),
+      labelSize: HOVER_LABEL_SIZE,
     },
   );
 }

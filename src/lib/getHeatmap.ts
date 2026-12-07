@@ -250,11 +250,11 @@ export interface HeatmapLayer {
 export function renderHeatmapLayer(
   graph: Graph,
   {
-    maxDimension = 1536,
-    quantizationColors = 9,
+    maxDimension = 768,
+    quantizationColors = 8,
     min255Color = 255,
-    max255Color = 170,
-    spreadRadiusRatio = 0.03,
+    max255Color = 135,
+    spreadRadiusRatio = 0.05,
   }: {
     maxDimension?: number;
     quantizationColors?: number;
@@ -303,28 +303,62 @@ export function renderHeatmapLayer(
   const height = Math.max(1, Math.round(boundsHeight * scale));
   const spreadRadiusPx = Math.max(1, spreadRadiusGraph * scale);
 
-  const pixelValues = new Float32Array(width * height);
+  // Bin points onto integer pixel cells so co-located refs stamp the kernel once:
+  const cellCounts = new Uint32Array(width * height);
+  const occupiedIndices: number[] = [];
+  const xScale = (width - 1) / boundsWidth;
+  const yScale = (height - 1) / boundsHeight;
+  for (let p = 0; p < refPoints.length; p++) {
+    const px = Math.min(width - 1, Math.max(0, Math.round((refPoints[p].x - bounds.minX) * xScale)));
+    const py = Math.min(height - 1, Math.max(0, Math.round((bounds.maxY - refPoints[p].y) * yScale)));
+    const idx = py * width + px;
+    if (cellCounts[idx] === 0) occupiedIndices.push(idx);
+    cellCounts[idx]++;
+  }
+
+  // Precompute the circular cone kernel and per-row horizontal spans once (no Math.sqrt in stamp loop):
   const rCeil = Math.ceil(spreadRadiusPx);
+  const kernelSize = 2 * rCeil + 1;
+  const kernel = new Float32Array(kernelSize * kernelSize);
+  const rowXStart = new Int32Array(kernelSize);
+  const rowXEnd = new Int32Array(kernelSize);
   const rSq = spreadRadiusPx * spreadRadiusPx;
 
-  for (let p = 0; p < refPoints.length; p++) {
-    const cx = ((refPoints[p].x - bounds.minX) / boundsWidth) * width;
-    const cy = ((bounds.maxY - refPoints[p].y) / boundsHeight) * height;
-    const xStart = Math.max(0, Math.floor(cx - rCeil));
-    const xEnd = Math.min(width - 1, Math.ceil(cx + rCeil));
-    const yStart = Math.max(0, Math.floor(cy - rCeil));
-    const yEnd = Math.min(height - 1, Math.ceil(cy + rCeil));
+  for (let ky = -rCeil; ky <= rCeil; ky++) {
+    const rowIdx = ky + rCeil;
+    let firstX = rCeil + 1;
+    let lastX = -rCeil - 1;
+    for (let kx = -rCeil; kx <= rCeil; kx++) {
+      const dSq = kx * kx + ky * ky;
+      if (dSq < rSq) {
+        kernel[rowIdx * kernelSize + (kx + rCeil)] = 1 - Math.sqrt(dSq) / spreadRadiusPx;
+        if (kx < firstX) firstX = kx;
+        if (kx > lastX) lastX = kx;
+      }
+    }
+    rowXStart[rowIdx] = firstX;
+    rowXEnd[rowIdx] = lastX;
+  }
 
-    for (let y = yStart; y <= yEnd; y++) {
-      const dy = cy - y;
-      const dySq = dy * dy;
-      const rowOffset = y * width;
-      for (let x = xStart; x <= xEnd; x++) {
-        const dx = cx - x;
-        const dSq = dx * dx + dySq;
-        if (dSq < rSq) {
-          pixelValues[rowOffset + x] += 1 - Math.sqrt(dSq) / spreadRadiusPx;
-        }
+  const pixelValues = new Float32Array(width * height);
+  for (let i = 0; i < occupiedIndices.length; i++) {
+    const cellIdx = occupiedIndices[i];
+    const weight = cellCounts[cellIdx];
+    const cy = Math.floor(cellIdx / width);
+    const cx = cellIdx - cy * width;
+
+    const kyMin = Math.max(-rCeil, -cy);
+    const kyMax = Math.min(rCeil, height - 1 - cy);
+    for (let ky = kyMin; ky <= kyMax; ky++) {
+      const kRowIdx = ky + rCeil;
+      const kxMin = Math.max(rowXStart[kRowIdx], -cx);
+      const kxMax = Math.min(rowXEnd[kRowIdx], width - 1 - cx);
+      if (kxMin > kxMax) continue;
+
+      const destRowOffset = (cy + ky) * width + cx;
+      const kernelRowOffset = kRowIdx * kernelSize + rCeil;
+      for (let kx = kxMin; kx <= kxMax; kx++) {
+        pixelValues[destRowOffset + kx] += weight * kernel[kernelRowOffset + kx];
       }
     }
   }

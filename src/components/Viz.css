@@ -72,8 +72,54 @@
 }
 
 .Viz .controls .btn-wrapper {
+  position: relative;
   background: white;
   font-size: 1.6em;
+}
+
+.Viz .controls .btn-wrapper[data-tooltip]::after {
+  content: attr(data-tooltip);
+  position: absolute;
+  right: calc(100% + 10px);
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 5px 9px;
+  border-radius: 4px;
+  background: rgba(30, 30, 30, 0.92);
+  color: white;
+  font-size: 12px;
+  line-height: 1.2;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+  z-index: 10;
+}
+
+.Viz .controls .btn-wrapper[data-tooltip]::before {
+  content: "";
+  position: absolute;
+  right: calc(100% + 4px);
+  top: 50%;
+  transform: translateY(-50%);
+  border: 5px solid transparent;
+  border-left-color: rgba(30, 30, 30, 0.92);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+  z-index: 10;
+}
+
+.Viz .controls .btn-wrapper:hover,
+.Viz .controls .btn-wrapper:focus-within {
+  z-index: 2;
+}
+
+.Viz .controls .btn-wrapper:hover::after,
+.Viz .controls .btn-wrapper:hover::before,
+.Viz .controls .btn-wrapper:focus-within::after,
+.Viz .controls .btn-wrapper:focus-within::before {
+  opacity: 1;
 }
 
 .Viz .controls .btn {
@@ -149,10 +195,15 @@
 
 .Viz .caption .color-disc {
   display: inline-block;
+  box-sizing: border-box;
   height: 1em;
   width: 1em;
   border-radius: 1em;
   vertical-align: sub;
+}
+
+.Viz .caption .color-disc.has-border {
+  border: 1px solid #000;
 }
 
 .Viz .caption .caption-hint {

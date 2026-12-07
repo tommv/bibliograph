@@ -109,7 +109,7 @@ export const FIELDS_META: Record<
   refs: {
     label: "References",
     color: "#F3F3F3",
-    threshold: 20000,
+    threshold: 5000,
     minRecords: 2,
     getValues: (work: Work) => work.referenced_works,
   },
@@ -156,6 +156,14 @@ export const FIELDS_META: Record<
 
 // list of extra color to be used for custom fields
 export const DEFAULT_METADATA_COLOR = ["#bda458", "#753ec7", "#70c474", "#a24a42", "#465536", "#51355e"];
+
+// Node size range (pixels) used by layout, label positioning, and exports:
+export const MIN_NODE_SIZE = 3;
+export const MAX_NODE_SIZE = 12;
+
+// Graph node label typography:
+export const LABEL_FONT_FAMILY = "'Roboto Condensed', sans-serif";
+export const LABEL_FONT_WEIGHT = "300";
 
 // ForceAtlas2 setting overrides applied on top of forceAtlas2.inferSettings(...)
 export const FA2_REFS_SETTINGS_OVERRIDES: ForceAtlas2Settings = {

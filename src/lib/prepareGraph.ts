@@ -6,13 +6,16 @@ import { subgraph } from "graphology-operators";
 import { Coordinates } from "sigma/types";
 
 import { fetchRefsLabels } from "./api";
-import { FA2_OTHER_NODES_SETTINGS_OVERRIDES, FA2_REFS_SETTINGS_OVERRIDES } from "./consts";
+import {
+  FA2_OTHER_NODES_SETTINGS_OVERRIDES,
+  FA2_REFS_SETTINGS_OVERRIDES,
+  MAX_NODE_SIZE,
+  MIN_NODE_SIZE,
+} from "./consts";
 import { sampleKPoints } from "./kMeans";
 import { BiblioGraph } from "./types";
 import { compactOpenAlexId } from "./utils";
 
-const MIN_NODE_SIZE = 3;
-const MAX_NODE_SIZE = 6;
 const REFS_NODE_SIZE_FACTOR = 0.3;
 
 const CORE_NODE_RATIO = 0.8;
@@ -20,6 +23,10 @@ const OUTER_MARGIN_RATIO = 0.0;
 const TARGET_GAP_RATIO = 0.01;
 const CLUSTER_PROXIMITY_RATIO = 0.05;
 const NORMALIZED_GRAPH_SPAN = 1000;
+
+const NOVERLAP_MARGIN_PX = 1;
+const NOVERLAP_MAX_ITERATIONS = 75;
+const NOVERLAP_DAMPING = 0.6;
 
 interface Rect {
   minX: number;
@@ -68,10 +75,14 @@ function computeConvexHull(points: { x: number; y: number }[]): { x: number; y: 
 }
 
 /**
- * Rotate the entire graph around its median center so that its 90% core fits the
- * available viewport aspect ratio at the largest possible scale (maximizing screen usage).
+ * Rotate the entire graph around its median center so that it occupies
+ * the minimum possible vertical space (`maxY - minY`).
+ *
+ * By the rotating-calipers property of convex polygons, the global minimum
+ * height of a 2D point set is always attained when one edge of its convex
+ * hull is horizontal.
  */
-function rotateGraphToFitViewport(graph: BiblioGraph): void {
+function rotateGraphToMinimizeHeight(graph: BiblioGraph): void {
   const positionedNodes: { id: string; x: number; y: number }[] = [];
   graph.forEachNode((id, attrs) => {
     if (typeof attrs.x === "number" && typeof attrs.y === "number" && isFinite(attrs.x) && isFinite(attrs.y)) {
@@ -79,28 +90,28 @@ function rotateGraphToFitViewport(graph: BiblioGraph): void {
     }
   });
 
-  if (positionedNodes.length < 3) return;
+  if (positionedNodes.length < 2) return;
 
-  const medX = median(positionedNodes.map((n) => n.x));
-  const medY = median(positionedNodes.map((n) => n.y));
-
-  // Evaluate rotation on the 90% core so extreme outliers don't skew the orientation:
-  const sortedByDist = [...positionedNodes].sort(
-    (a, b) => (a.x - medX) ** 2 + (a.y - medY) ** 2 - ((b.x - medX) ** 2 + (b.y - medY) ** 2),
-  );
-  const coreCount = Math.max(3, Math.ceil(positionedNodes.length * CORE_NODE_RATIO));
-  const hull = computeConvexHull(sortedByDist.slice(0, coreCount));
+  const hull = computeConvexHull(positionedNodes);
   if (hull.length < 2) return;
 
-  // Approximate the available graph box dimensions inside Viz (.sigma-wrapper):
-  const targetWidth = typeof window !== "undefined" ? Math.max(1, window.innerWidth - 60) : 16;
-  const targetHeight = typeof window !== "undefined" ? Math.max(1, window.innerHeight - 160) : 9;
-
   let bestAngle = 0;
-  let bestScale = -1;
+  let bestHeight = Infinity;
+  let bestWidth = -Infinity;
 
-  for (let step = 0; step < 360; step++) {
-    const angle = (step * Math.PI) / 360; // 0° to 179.5° in 0.5° increments
+  const edgeCount = hull.length === 2 ? 1 : hull.length;
+  for (let i = 0; i < edgeCount; i++) {
+    const a = hull[i];
+    const b = hull[(i + 1) % hull.length];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    if (dx === 0 && dy === 0) continue;
+
+    // Normalize angle to (-PI/2, PI/2] since rotating by PI yields identical height & width:
+    let angle = -Math.atan2(dy, dx);
+    if (angle <= -Math.PI / 2) angle += Math.PI;
+    else if (angle > Math.PI / 2) angle -= Math.PI;
+
     const cos = Math.cos(angle);
     const sin = Math.sin(angle);
 
@@ -120,17 +131,18 @@ function rotateGraphToFitViewport(graph: BiblioGraph): void {
 
     const w = maxX - minX;
     const h = maxY - minY;
-    if (w <= 0 && h <= 0) continue;
 
-    const scale = Math.min(w > 0 ? targetWidth / w : Infinity, h > 0 ? targetHeight / h : Infinity);
-    if (scale > bestScale) {
-      bestScale = scale;
+    if (h < bestHeight - 1e-9 || (Math.abs(h - bestHeight) <= 1e-9 && w > bestWidth)) {
+      bestHeight = h;
+      bestWidth = w;
       bestAngle = angle;
     }
   }
 
-  if (bestAngle === 0) return;
+  if (Math.abs(bestAngle) < 1e-12) return;
 
+  const medX = median(positionedNodes.map((n) => n.x));
+  const medY = median(positionedNodes.map((n) => n.y));
   const cos = Math.cos(bestAngle);
   const sin = Math.sin(bestAngle);
   for (const node of positionedNodes) {
@@ -366,6 +378,117 @@ function normalizeGraphCoordinates(graph: BiblioGraph, targetSpan = NORMALIZED_G
   );
 }
 
+/**
+ * Selective Noverlap pass: resolves circle overlaps exclusively among colored metadata
+ * nodes (`dataType !== "refs"`), leaving reference nodes fixed and allowing metadata
+ * nodes to overlap reference nodes freely.
+ */
+function preventMetadataNodeOverlap(graph: BiblioGraph): void {
+  const viewportSpan =
+    typeof window !== "undefined" ? Math.max(300, Math.min(window.innerWidth - 60, window.innerHeight - 160)) : 800;
+  // Convert screen-pixel node radii into normalized graph coordinate units:
+  const graphUnitsPerPx = Math.min(1.8, Math.max(1.0, NORMALIZED_GRAPH_SPAN / viewportSpan));
+
+  interface CircleNode {
+    id: string;
+    x: number;
+    y: number;
+    r: number;
+    dispX: number;
+    dispY: number;
+  }
+
+  const nodes: CircleNode[] = [];
+  let maxRadius = 0;
+
+  graph.forEachNode((id, attrs) => {
+    if (attrs.dataType === "refs") return;
+    if (typeof attrs.x !== "number" || typeof attrs.y !== "number" || !isFinite(attrs.x) || !isFinite(attrs.y)) return;
+
+    const size = typeof attrs.size === "number" && isFinite(attrs.size) ? attrs.size : MIN_NODE_SIZE;
+    const r = (size + NOVERLAP_MARGIN_PX) * graphUnitsPerPx;
+    if (r > maxRadius) maxRadius = r;
+    nodes.push({ id, x: attrs.x, y: attrs.y, r, dispX: 0, dispY: 0 });
+  });
+
+  if (nodes.length < 2) return;
+
+  const maxStep = Math.max(1, maxRadius * 2);
+
+  for (let iter = 0; iter < NOVERLAP_MAX_ITERATIONS; iter++) {
+    for (let i = 0; i < nodes.length; i++) {
+      nodes[i].dispX = 0;
+      nodes[i].dispY = 0;
+    }
+
+    // Sweep-and-prune along X for fast overlap detection:
+    nodes.sort((a, b) => a.x - a.r - (b.x - b.r));
+
+    let maxOverlap = 0;
+    for (let i = 0; i < nodes.length; i++) {
+      const a = nodes[i];
+      const aRight = a.x + a.r;
+      for (let j = i + 1; j < nodes.length; j++) {
+        const b = nodes[j];
+        if (b.x - b.r >= aRight) break;
+
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const minDist = a.r + b.r;
+        const distSq = dx * dx + dy * dy;
+
+        if (distSq < minDist * minDist) {
+          let ux: number;
+          let uy: number;
+          let overlap: number;
+
+          if (distSq < 1e-8) {
+            // Deterministic tie-breaker for coincident nodes:
+            const angle = (((i * 7 + j * 13) % 360) * Math.PI) / 180;
+            ux = Math.cos(angle);
+            uy = Math.sin(angle);
+            overlap = minDist;
+          } else {
+            const dist = Math.sqrt(distSq);
+            ux = dx / dist;
+            uy = dy / dist;
+            overlap = minDist - dist;
+          }
+
+          if (overlap > maxOverlap) maxOverlap = overlap;
+
+          const push = overlap * 0.5;
+          a.dispX -= ux * push;
+          a.dispY -= uy * push;
+          b.dispX += ux * push;
+          b.dispY += uy * push;
+        }
+      }
+    }
+
+    if (maxOverlap < 0.05) break;
+
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      let mx = n.dispX * NOVERLAP_DAMPING;
+      let my = n.dispY * NOVERLAP_DAMPING;
+      const dist = Math.hypot(mx, my);
+      if (dist > maxStep) {
+        const clamp = maxStep / dist;
+        mx *= clamp;
+        my *= clamp;
+      }
+      n.x += mx;
+      n.y += my;
+    }
+  }
+
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i];
+    graph.mergeNodeAttributes(n.id, { x: n.x, y: n.y });
+  }
+}
+
 export async function handleLayout(graph: BiblioGraph): Promise<BiblioGraph> {
   const refsNodes: string[] = [];
   const noneRefsNodes: string[] = [];
@@ -426,18 +549,23 @@ export async function handleLayout(graph: BiblioGraph): Promise<BiblioGraph> {
 
   await wait();
 
-  // 4. Rotate the graph so its main body fills as much of the available screen as possible:
-  rotateGraphToFitViewport(graph);
+  // 4. Pull distant peripheral clusters closer to the core rectangle while preserving their shape:
+  pullPeripheralClusters(graph);
 
   await wait();
 
-  // 5. Pull distant peripheral clusters closer to the core rectangle while preserving their shape:
-  pullPeripheralClusters(graph);
+  // 5. Rotate the graph so that it occupies the minimum vertical space:
+  rotateGraphToMinimizeHeight(graph);
 
   await wait();
 
   // 6. Normalize coordinates to a standard span so GEXF and SVG exports keep clean proportions:
   normalizeGraphCoordinates(graph);
+
+  await wait();
+
+  // 7. Prevent overlaps among colored metadata nodes while keeping `refs` nodes fixed:
+  preventMetadataNodeOverlap(graph);
 
   await wait();
 

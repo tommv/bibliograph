@@ -1,7 +1,8 @@
 import Graph from "graphology";
 import Sigma from "sigma";
 
-import { getProportionalLabelSize, truncateLabel } from "./utils";
+import { LABEL_FONT_FAMILY, LABEL_FONT_WEIGHT } from "./consts";
+import { getLabelOffsetX, getProportionalLabelSize, truncateLabel } from "./utils";
 
 export interface LabelAdjustItem {
   id: string;
@@ -12,7 +13,6 @@ export interface LabelAdjustItem {
 }
 
 const LABEL_BOX_PADDING = 2;
-const LABEL_OFFSET_X = 3;
 const DEFAULT_SPEED = 0.035;
 const MAX_STEP_PX = 0.8;
 
@@ -27,7 +27,7 @@ function getMeasureContext(): CanvasRenderingContext2D | null {
 function measureLabelWidth(text: string, fontSize: number): number {
   const ctx = getMeasureContext();
   if (ctx) {
-    ctx.font = `normal ${fontSize}px Nunito, sans-serif`;
+    ctx.font = `${LABEL_FONT_WEIGHT} ${fontSize}px ${LABEL_FONT_FAMILY}`;
     return ctx.measureText(text).width;
   }
   return text.length * fontSize * 0.55;
@@ -83,14 +83,15 @@ interface PositionedBox {
 
 /**
  * Runs one slow repulsion step to separate overlapping node labels in viewport space
- * and applies the resulting coordinates back to the graph in a single batch update.
+ * and applies only the moved nodes (and their incident edges when visible) via Sigma's
+ * partial refresh without re-indexing the full graph on every frame.
  */
 export function stepLabelAdjust(
   graph: Graph,
   sigma: Sigma,
   items: LabelAdjustItem[],
   dtMs: number,
-  speed = DEFAULT_SPEED,
+  { speed = DEFAULT_SPEED, skipEdges = false }: { speed?: number; skipEdges?: boolean } = {},
 ): { movedCount: number; refsMoved: boolean } {
   if (items.length < 2) return { movedCount: 0, refsMoved: false };
 
@@ -101,8 +102,10 @@ export function stepLabelAdjust(
     if (typeof attrs.x !== "number" || typeof attrs.y !== "number") continue;
 
     const { x: vx, y: vy } = sigma.graphToViewport({ x: attrs.x, y: attrs.y });
-    const left = vx - item.size - LABEL_BOX_PADDING;
-    const right = vx + item.size + LABEL_OFFSET_X + item.labelWidth + LABEL_BOX_PADDING;
+    const labelLeft = vx + getLabelOffsetX(item.size);
+    const labelRight = labelLeft + item.labelWidth;
+    const left = Math.min(vx - item.size, labelLeft) - LABEL_BOX_PADDING;
+    const right = Math.max(vx + item.size, labelRight) + LABEL_BOX_PADDING;
     const hw = (right - left) / 2;
     const hh = item.halfHeight;
 
@@ -154,7 +157,7 @@ export function stepLabelAdjust(
 
   const frameScale = Math.min(2, Math.max(0.25, dtMs / 16.67));
   const maxStep = MAX_STEP_PX * frameScale;
-  const moved = new Map<string, { x: number; y: number }>();
+  const movedNodes: string[] = [];
   let refsMoved = false;
 
   for (const box of boxes) {
@@ -171,20 +174,31 @@ export function stepLabelAdjust(
 
     const nextGraphPos = sigma.viewportToGraph({ x: box.vx + moveX, y: box.vy + moveY });
     if (isFinite(nextGraphPos.x) && isFinite(nextGraphPos.y)) {
-      moved.set(box.item.id, nextGraphPos);
+      const attrs = graph.getNodeAttributes(box.item.id);
+      attrs.x = nextGraphPos.x;
+      attrs.y = nextGraphPos.y;
+      movedNodes.push(box.item.id);
       if (box.item.isRef) refsMoved = true;
     }
   }
 
-  if (moved.size > 0) {
-    graph.updateEachNodeAttributes(
-      (node, attrs) => {
-        const next = moved.get(node);
-        return next ? { ...attrs, x: next.x, y: next.y } : attrs;
+  if (movedNodes.length > 0) {
+    const movedEdges = new Set<string>();
+    if (!skipEdges) {
+      for (const nodeId of movedNodes) {
+        graph.forEachEdge(nodeId, (edge) => movedEdges.add(edge));
+      }
+    }
+
+    sigma.refresh({
+      partialGraph: {
+        nodes: movedNodes,
+        edges: Array.from(movedEdges),
       },
-      { attributes: ["x", "y"] },
-    );
+      skipIndexation: true,
+      schedule: true,
+    });
   }
 
-  return { movedCount: moved.size, refsMoved };
+  return { movedCount: movedNodes.length, refsMoved };
 }

@@ -53,7 +53,7 @@ async function getStandaloneAssets(): Promise<{ standaloneJs: string; standalone
   return import("virtual:standalone-viz");
 }
 
-export async function saveHTML(graph: Graph, fileName: string, options: ExportOptions = {}): Promise<void> {
+export async function buildHTMLString(graph: Graph, options: ExportOptions = {}): Promise<string> {
   const { standaloneJs, standaloneCss } = await getStandaloneAssets();
 
   const rawVisibleFields = graph.getAttribute("allVisibleFields");
@@ -86,6 +86,10 @@ export async function saveHTML(graph: Graph, fileName: string, options: ExportOp
     },
   };
 
-  const html = buildStandaloneHtml(payload, standaloneJs, standaloneCss);
+  return buildStandaloneHtml(payload, standaloneJs, standaloneCss);
+}
+
+export async function saveHTML(graph: Graph, fileName: string, options: ExportOptions = {}): Promise<void> {
+  const html = await buildHTMLString(graph, options);
   saveAs(new Blob([html], { type: "text/html;charset=utf-8" }), fileName);
 }

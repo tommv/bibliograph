@@ -4,12 +4,13 @@ import { write } from "graphology-gexf/browser";
 import { subgraph } from "graphology-operators";
 import { keys, sortBy } from "lodash";
 
-import { DEFAULT_METADATA_COLOR, FIELDS_META } from "./consts";
+import { DEFAULT_METADATA_COLOR, FIELDS_META, LABEL_FONT_FAMILY, LABEL_FONT_WEIGHT } from "./consts";
 import { HeatmapLayer, renderHeatmapLayer } from "./getHeatmap";
 import { CustomFieldTypes, DataSource, FIELD_IDS, FiltersType } from "./types";
 import {
   compactOpenAlexId,
   getEdgeOpacity,
+  getLabelOffsetX,
   getProportionalLabelSize,
   getSigmaLabelSettings,
   truncateLabel,
@@ -47,6 +48,16 @@ interface LegendEntry {
   color: string;
   label: string;
   details: string;
+  bordered?: boolean;
+}
+
+interface HeaderLayout {
+  height: number;
+  paddingX: number;
+  titleFontSize: number;
+  subtitleFontSize: number;
+  titleLines: { y: number; text: string }[];
+  subtitleLines: { y: number; text: string }[];
 }
 
 interface FooterLayout {
@@ -55,15 +66,22 @@ interface FooterLayout {
   paddingX: number;
   fontSize: number;
   detailFontSize: number;
-  metaFontSize: number;
   discRadius: number;
-  legendItems: { x: number; y: number; color: string; label: string; labelWidth: number; details: string }[];
-  metaLines: { x: number; y: number; text: string }[];
+  legendItems: {
+    x: number;
+    y: number;
+    color: string;
+    label: string;
+    labelWidth: number;
+    details: string;
+    bordered?: boolean;
+  }[];
 }
 
 interface ProjectedScene {
   width: number;
   height: number;
+  graphTop: number;
   graphHeight: number;
   exportScale: number;
   nodes: (PositionedNode & { px: number; py: number; radius: number })[];
@@ -72,6 +90,7 @@ interface ProjectedScene {
   edgeOpacity: number;
   heatmapRect: { canvas: HTMLCanvasElement; x: number; y: number; width: number; height: number } | null;
   labeledNodes: (PositionedNode & { px: number; py: number; radius: number; fontSize: number; displayLabel: string })[];
+  header: HeaderLayout | null;
   footer: FooterLayout | null;
 }
 
@@ -80,15 +99,20 @@ const SVG_MAX_DIMENSION = 2048;
 const PNG_MAX_DIMENSION = 4000;
 const A4_SHORT_PT = 595.28;
 const A4_LONG_PT = 841.89;
-const PDF_MARGIN_PT = 20;
+const PDF_MARGIN_X_PT = 20;
+const PDF_MARGIN_Y_PT = 10;
 const PDF_DPI = 300;
 const DEFAULT_LABEL_DENSITY_LEVEL = 50;
 const DEFAULT_LABEL_SIZE_LEVEL = 100;
-const PADDING_RATIO = 0.03;
+const TITLE_FONT_SIZE = 16;
+const CAPTION_FONT_SIZE = 13;
+const META_FONT_SIZE = 11;
+const HORIZONTAL_PADDING_RATIO = 0.02;
+const VERTICAL_PADDING_RATIO = 0.008;
 const EXPORT_EDGE_RGB = "60, 60, 60";
 // Match Sigma's sub-pixel WebGL feathering on screen, scaling dynamically with edge count:
-const EXPORT_MIN_EDGE_OPACITY = 0.008;
-const EXPORT_MAX_EDGE_OPACITY = 0.25;
+const EXPORT_MIN_EDGE_OPACITY = 0.01;
+const EXPORT_MAX_EDGE_OPACITY = 0.3;
 const EXPORT_EDGE_WIDTH_RATIO = 0.12;
 
 let measureContext: CanvasRenderingContext2D | null = null;
@@ -99,18 +123,41 @@ function getMeasureContext(): CanvasRenderingContext2D | null {
   return measureContext;
 }
 
-function measureTextWidth(text: string, fontSize: number): number {
+async function ensureExportFontsLoaded(): Promise<void> {
+  if (typeof document === "undefined" || !document.fonts) return;
+  try {
+    await Promise.all([
+      document.fonts.load(`${LABEL_FONT_WEIGHT} 14px ${LABEL_FONT_FAMILY}`),
+      document.fonts.load(`400 14px ${LABEL_FONT_FAMILY}`),
+      document.fonts.load(`700 14px ${LABEL_FONT_FAMILY}`),
+    ]);
+  } catch {
+    // Fallback gracefully when font loading fails (e.g., offline environments)
+  }
+}
+
+function measureTextWidth(text: string, fontSize: number, weight = "400"): number {
   const ctx = getMeasureContext();
   if (ctx) {
-    ctx.font = `normal ${fontSize}px Nunito, sans-serif`;
+    ctx.font = `${weight} ${fontSize}px ${LABEL_FONT_FAMILY}`;
     return ctx.measureText(text).width;
+  }
+  return text.length * fontSize * 0.52;
+}
+
+function measureLabelTextWidth(text: string, fontSize: number): number {
+  const ctx = getMeasureContext();
+  if (ctx) {
+    ctx.font = `${LABEL_FONT_WEIGHT} ${fontSize}px ${LABEL_FONT_FAMILY}`;
+    // Add a slight safety buffer in case SVG viewers substitute a wider fallback font:
+    return ctx.measureText(text).width * 1.05;
   }
   return text.length * fontSize * 0.55;
 }
 
-function wrapTextLines(text: string, maxWidth: number, fontSize: number): string[] {
+function wrapTextLines(text: string, maxWidth: number, fontSize: number, weight = "400"): string[] {
   if (!text) return [];
-  if (measureTextWidth(text, fontSize) <= maxWidth) return [text];
+  if (measureTextWidth(text, fontSize, weight) <= maxWidth) return [text];
 
   // Split into wrap-friendly chunks (preserving spaces and URL delimiters like &, /, ?, ,):
   const tokens = text.match(/[^\s&/?,]+[\s&/?,]*/g) || [text];
@@ -120,7 +167,7 @@ function wrapTextLines(text: string, maxWidth: number, fontSize: number): string
   const pushHardWrapped = (token: string): void => {
     let chunk = "";
     for (const ch of token) {
-      if (chunk && measureTextWidth(chunk + ch, fontSize) > maxWidth) {
+      if (chunk && measureTextWidth(chunk + ch, fontSize, weight) > maxWidth) {
         lines.push(chunk.trimEnd());
         chunk = ch;
       } else {
@@ -132,7 +179,7 @@ function wrapTextLines(text: string, maxWidth: number, fontSize: number): string
 
   for (const token of tokens) {
     const candidate = current + token;
-    if (measureTextWidth(candidate.trimEnd(), fontSize) <= maxWidth) {
+    if (measureTextWidth(candidate.trimEnd(), fontSize, weight) <= maxWidth) {
       current = candidate;
     } else {
       if (current.trimEnd()) {
@@ -140,7 +187,7 @@ function wrapTextLines(text: string, maxWidth: number, fontSize: number): string
         current = "";
       }
       const trimmedStart = token.trimStart();
-      if (measureTextWidth(trimmedStart.trimEnd(), fontSize) <= maxWidth) {
+      if (measureTextWidth(trimmedStart.trimEnd(), fontSize, weight) <= maxWidth) {
         current = trimmedStart;
       } else {
         pushHardWrapped(trimmedStart);
@@ -283,6 +330,7 @@ function buildLegendEntries(visibleGraph: Graph, options: ExportOptions): Legend
       color,
       label,
       details: ` (${count} ${nodeUnit}${thresholdText})`,
+      bordered: field === "refs",
     });
   }
 
@@ -307,98 +355,133 @@ function buildLegendEntries(visibleGraph: Graph, options: ExportOptions): Legend
   return entries;
 }
 
-function layoutFooter(
+function layoutHeader(
   width: number,
   exportScale: number,
-  legendEntries: LegendEntry[],
   source?: DataSource,
   extractedAt?: Date,
-): FooterLayout | null {
-  const hasMeta = !!source || !!extractedAt;
-  if (legendEntries.length === 0 && !hasMeta) return null;
+  recordsCount?: number,
+): HeaderLayout | null {
+  if (!source && !extractedAt && recordsCount === undefined) return null;
 
   const paddingX = 24 * exportScale;
-  const paddingTop = 14 * exportScale;
-  const paddingBottom = 16 * exportScale;
+  const paddingTop = 8 * exportScale;
+  const paddingBottom = 6 * exportScale;
   const contentWidth = Math.max(100, width - 2 * paddingX);
 
-  const fontSize = 13 * exportScale;
+  const titleFontSize = TITLE_FONT_SIZE * exportScale;
+  const titleLineHeight = titleFontSize * 1.32;
+  const subtitleFontSize = META_FONT_SIZE * exportScale;
+  const subtitleLineHeight = subtitleFontSize * 1.35;
+
+  let titleText = "Scientometric landscape";
+  if (source) {
+    if (source.type === "openAlex") {
+      const rawOql = (source.oql || openAlexUrlToOql(source.value)).trim();
+      const withoutGet = rawOql.replace(/^get\b\s*/i, "");
+      const formattedOql = withoutGet ? withoutGet.charAt(0).toUpperCase() + withoutGet.slice(1) : "";
+      if (formattedOql) {
+        titleText = `Scientometric landscape of ${formattedOql}`;
+      }
+    } else if (source.value) {
+      titleText = `Scientometric landscape of ${source.value}`;
+    }
+  }
+
+  const wrappedTitle = wrapTextLines(titleText, contentWidth, titleFontSize, "700");
+  const titleLines: HeaderLayout["titleLines"] = [];
+  let lineBaselineY = paddingTop + titleFontSize;
+  for (const line of wrappedTitle) {
+    titleLines.push({ y: lineBaselineY, text: line });
+    lineBaselineY += titleLineHeight;
+  }
+
+  let cursorY = lineBaselineY - titleLineHeight + titleFontSize * 0.3;
+
+  const rawSubtitles: string[] = [];
+  const dateStr = formatExtractionDate(extractedAt);
+  const subject =
+    typeof recordsCount === "number" ? `${recordsCount} ${recordsCount === 1 ? "Record" : "Records"}` : "Data";
+  if (!source || source.type === "openAlex") {
+    rawSubtitles.push(
+      `${subject} retrieved from OpenAlex.org on ${dateStr}  |||  Network visualization by Bibliograph.it`,
+    );
+  } else {
+    rawSubtitles.push(`${subject} loaded on ${dateStr}  |||  Network visualization by Bibliograph.it`);
+  }
+  if (source?.type === "openAlex" && source.value) {
+    rawSubtitles.push(`API URL: ${source.value}`);
+  }
+
+  const subtitleLines: HeaderLayout["subtitleLines"] = [];
+  if (rawSubtitles.length > 0) {
+    cursorY += subtitleFontSize * 0.25;
+    let subtitleBaselineY = cursorY + subtitleFontSize;
+    for (const part of rawSubtitles) {
+      const wrapped = wrapTextLines(part, contentWidth, subtitleFontSize, "400");
+      for (const line of wrapped) {
+        subtitleLines.push({ y: subtitleBaselineY, text: line });
+        subtitleBaselineY += subtitleLineHeight;
+      }
+    }
+    cursorY = subtitleBaselineY - subtitleLineHeight + subtitleFontSize * 0.25;
+  }
+
+  const height = Math.ceil(cursorY + paddingBottom);
+
+  return {
+    height,
+    paddingX,
+    titleFontSize,
+    subtitleFontSize,
+    titleLines,
+    subtitleLines,
+  };
+}
+
+function layoutFooter(width: number, exportScale: number, legendEntries: LegendEntry[]): FooterLayout | null {
+  if (legendEntries.length === 0) return null;
+
+  const paddingX = 24 * exportScale;
+  const paddingTop = 6 * exportScale;
+  const paddingBottom = 8 * exportScale;
+  const contentWidth = Math.max(100, width - 2 * paddingX);
+
+  const fontSize = CAPTION_FONT_SIZE * exportScale;
   const detailFontSize = fontSize * 0.78;
-  const metaFontSize = 11 * exportScale;
   const discRadius = fontSize * 0.36;
   const discGap = fontSize * 0.45;
   const itemGap = fontSize * 1.4;
-  const legendLineHeight = fontSize * 1.55;
-  const metaLineHeight = metaFontSize * 1.45;
+  const legendLineHeight = fontSize * 1.5;
 
-  let cursorY = paddingTop;
+  let cursorX = paddingX;
+  let rowBaselineY = paddingTop + fontSize;
   const legendItems: FooterLayout["legendItems"] = [];
 
-  if (legendEntries.length > 0) {
-    let cursorX = paddingX;
-    let rowBaselineY = cursorY + fontSize;
+  for (const entry of legendEntries) {
+    const labelWidth = measureTextWidth(entry.label, fontSize, "400");
+    const detailsWidth = measureTextWidth(entry.details, detailFontSize, "400");
+    const itemWidth = discRadius * 2 + discGap + labelWidth + detailsWidth;
 
-    for (const entry of legendEntries) {
-      const labelWidth = measureTextWidth(entry.label, fontSize);
-      const detailsWidth = measureTextWidth(entry.details, detailFontSize);
-      const itemWidth = discRadius * 2 + discGap + labelWidth + detailsWidth;
-
-      if (cursorX > paddingX && cursorX + itemWidth > paddingX + contentWidth) {
-        cursorX = paddingX;
-        rowBaselineY += legendLineHeight;
-      }
-
-      legendItems.push({
-        x: cursorX,
-        y: rowBaselineY,
-        color: entry.color,
-        label: entry.label,
-        labelWidth,
-        details: entry.details,
-      });
-
-      cursorX += itemWidth + itemGap;
+    if (cursorX > paddingX && cursorX + itemWidth > paddingX + contentWidth) {
+      cursorX = paddingX;
+      rowBaselineY += legendLineHeight;
     }
 
-    cursorY = rowBaselineY + fontSize * 0.55;
+    legendItems.push({
+      x: cursorX,
+      y: rowBaselineY,
+      color: entry.color,
+      label: entry.label,
+      labelWidth,
+      details: entry.details,
+      bordered: entry.bordered,
+    });
+
+    cursorX += itemWidth + itemGap;
   }
 
-  const metaLines: FooterLayout["metaLines"] = [];
-  if (hasMeta) {
-    if (legendEntries.length > 0) {
-      cursorY += metaFontSize * 0.4;
-    }
-
-    const rawMetaParts: string[] = [];
-    if (source) {
-      if (source.type === "openAlex") {
-        const oqlQuery = source.oql || openAlexUrlToOql(source.value);
-        rawMetaParts.push(`OpenAlex query: ${oqlQuery}`);
-      } else {
-        rawMetaParts.push(`Source files: ${source.value}`);
-      }
-    }
-    rawMetaParts.push(`Extraction date: ${formatExtractionDate(extractedAt)}`);
-    if (source && source.type === "openAlex") {
-      rawMetaParts.push(`API URL: ${source.value}`);
-    }
-
-    let lineBaselineY = cursorY + metaFontSize;
-    for (const part of rawMetaParts) {
-      const wrapped = wrapTextLines(part, contentWidth, metaFontSize);
-      for (const line of wrapped) {
-        metaLines.push({
-          x: paddingX,
-          y: lineBaselineY,
-          text: line,
-        });
-        lineBaselineY += metaLineHeight;
-      }
-    }
-
-    cursorY = lineBaselineY - metaLineHeight + metaFontSize * 0.35;
-  }
-
+  const cursorY = rowBaselineY + fontSize * 0.35;
   const height = Math.ceil(cursorY + paddingBottom);
   return {
     height,
@@ -406,17 +489,20 @@ function layoutFooter(
     paddingX,
     fontSize,
     detailFontSize,
-    metaFontSize,
     discRadius,
     legendItems,
-    metaLines,
   };
 }
 
 function getVisibleSubgraph(graph: Graph, hiddenPartitions?: Set<string>): Graph {
   if (!hiddenPartitions || hiddenPartitions.size === 0) return graph;
+  // Toggling `refs` hides only reference labels; ref nodes, edges, and heatmap stay visible:
+  const hasHiddenNonRefs = Array.from(hiddenPartitions).some((partition) => partition !== "refs");
+  if (!hasHiddenNonRefs) return graph;
 
-  const visibleNodes = graph.filterNodes((_, attrs) => !hiddenPartitions.has(attrs.dataType));
+  const visibleNodes = graph.filterNodes(
+    (_, attrs) => attrs.dataType === "refs" || !hiddenPartitions.has(attrs.dataType),
+  );
   const visibleGraph = subgraph(graph, visibleNodes);
   const graphAttributes = graph.getAttributes();
   for (const key in graphAttributes) {
@@ -434,56 +520,117 @@ function escapeXml(value: string): string {
     .replace(/'/g, "&apos;");
 }
 
-function computeGraphBounds(nodes: PositionedNode[], heatmapLayer: HeatmapLayer | null): ExportBounds | null {
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
+function computeGraphBounds(
+  nodes: PositionedNode[],
+  heatmapLayer: HeatmapLayer | null,
+  options: ExportOptions = {},
+): ExportBounds | null {
+  let baseMinX = Infinity;
+  let baseMaxX = -Infinity;
+  let baseMinY = Infinity;
+  let baseMaxY = -Infinity;
 
   for (const node of nodes) {
-    if (node.x < minX) minX = node.x;
-    if (node.x > maxX) maxX = node.x;
-    if (node.y < minY) minY = node.y;
-    if (node.y > maxY) maxY = node.y;
+    if (node.x < baseMinX) baseMinX = node.x;
+    if (node.x > baseMaxX) baseMaxX = node.x;
+    if (node.y < baseMinY) baseMinY = node.y;
+    if (node.y > baseMaxY) baseMaxY = node.y;
   }
 
   if (heatmapLayer) {
-    if (heatmapLayer.bounds.minX < minX) minX = heatmapLayer.bounds.minX;
-    if (heatmapLayer.bounds.maxX > maxX) maxX = heatmapLayer.bounds.maxX;
-    if (heatmapLayer.bounds.minY < minY) minY = heatmapLayer.bounds.minY;
-    if (heatmapLayer.bounds.maxY > maxY) maxY = heatmapLayer.bounds.maxY;
+    if (heatmapLayer.bounds.minX < baseMinX) baseMinX = heatmapLayer.bounds.minX;
+    if (heatmapLayer.bounds.maxX > baseMaxX) baseMaxX = heatmapLayer.bounds.maxX;
+    if (heatmapLayer.bounds.minY < baseMinY) baseMinY = heatmapLayer.bounds.minY;
+    if (heatmapLayer.bounds.maxY > baseMaxY) baseMaxY = heatmapLayer.bounds.maxY;
   }
 
-  if (!isFinite(minX) || !isFinite(minY)) return null;
+  if (!isFinite(baseMinX) || !isFinite(baseMinY)) return null;
+
+  const labelDensityLevel = options.labelDensityLevel ?? DEFAULT_LABEL_DENSITY_LEVEL;
+  const labelSizeScale = (options.labelSizeLevel ?? DEFAULT_LABEL_SIZE_LEVEL) / 100;
+  const { labelRenderedSizeThreshold } = getSigmaLabelSettings(labelDensityLevel);
+  const includeLabels = labelDensityLevel > 0;
+
+  // Pre-measure candidate label extents in reference viewport pixels (exportScale = 1):
+  const nodeExtents = nodes.map((node) => {
+    let leftPx = -node.size;
+    let rightPx = node.size;
+    let topPx = node.size;
+    let bottomPx = node.size;
+
+    if (includeLabels && node.label && node.size >= labelRenderedSizeThreshold) {
+      const fontSize = getProportionalLabelSize(node.size, labelSizeScale);
+      const labelWidth = measureLabelTextWidth(truncateLabel(node.label), fontSize);
+      const labelStartPx = getLabelOffsetX(node.size, 1);
+      const labelEndPx = labelStartPx + labelWidth;
+      if (labelStartPx < leftPx) leftPx = labelStartPx;
+      if (labelEndPx > rightPx) rightPx = labelEndPx;
+      if (fontSize * 0.75 > topPx) topPx = fontSize * 0.75;
+      if (fontSize * 0.45 > bottomPx) bottomPx = fontSize * 0.45;
+    }
+
+    return { x: node.x, y: node.y, leftPx, rightPx, topPx, bottomPx };
+  });
+
+  // Expand graph bounds iteratively to account for node radii and label widths (especially on the right):
+  let minX = baseMinX;
+  let maxX = baseMaxX;
+  let minY = baseMinY;
+  let maxY = baseMaxY;
+
+  for (let pass = 0; pass < 2; pass++) {
+    const span = Math.max(maxX - minX, maxY - minY) || 1;
+    const graphUnitsPerRefPx = span / REFERENCE_VIEWPORT_SIZE;
+
+    minX = baseMinX;
+    maxX = baseMaxX;
+    minY = baseMinY;
+    maxY = baseMaxY;
+
+    for (const ext of nodeExtents) {
+      const l = ext.x + ext.leftPx * graphUnitsPerRefPx;
+      const r = ext.x + ext.rightPx * graphUnitsPerRefPx;
+      const t = ext.y + ext.topPx * graphUnitsPerRefPx;
+      const b = ext.y - ext.bottomPx * graphUnitsPerRefPx;
+      if (l < minX) minX = l;
+      if (r > maxX) maxX = r;
+      if (t > maxY) maxY = t;
+      if (b < minY) minY = b;
+    }
+  }
 
   const rawWidth = maxX - minX;
   const rawHeight = maxY - minY;
-  const pad = (Math.max(rawWidth, rawHeight) || 1) * PADDING_RATIO;
+  const padX = (Math.max(rawWidth, rawHeight) || 1) * HORIZONTAL_PADDING_RATIO;
+  const padY = (rawHeight || 1) * VERTICAL_PADDING_RATIO;
 
   return {
-    minX: minX - pad,
-    maxX: maxX + pad,
-    minY: minY - pad,
-    maxY: maxY + pad,
+    minX: minX - padX,
+    maxX: maxX + padX,
+    minY: minY - padY,
+    maxY: maxY + padY,
   };
 }
 
-function extractVisibleNodes(visibleGraph: Graph): PositionedNode[] {
+function extractVisibleNodes(visibleGraph: Graph, hiddenPartitions?: Set<string>): PositionedNode[] {
   const refs: PositionedNode[] = [];
   const others: PositionedNode[] = [];
+  const hideRefsLabels = !!hiddenPartitions?.has("refs");
 
   visibleGraph.forEachNode((id, attrs) => {
     if (typeof attrs.x !== "number" || typeof attrs.y !== "number" || !isFinite(attrs.x) || !isFinite(attrs.y)) {
       return;
     }
+    const dataType = typeof attrs.dataType === "string" ? attrs.dataType : "";
+    const rawLabel = typeof attrs.label === "string" && attrs.label.length > 0 ? attrs.label : null;
     const item: PositionedNode = {
       id,
       x: attrs.x,
       y: attrs.y,
       size: typeof attrs.size === "number" && isFinite(attrs.size) ? attrs.size : 2,
       color: typeof attrs.color === "string" && attrs.color ? attrs.color : "#999999",
-      label: typeof attrs.label === "string" && attrs.label.length > 0 ? attrs.label : null,
-      dataType: typeof attrs.dataType === "string" ? attrs.dataType : "",
+      label: dataType === "refs" && hideRefsLabels ? null : rawLabel,
+      dataType,
     };
     if (item.dataType === "refs") refs.push(item);
     else others.push(item);
@@ -500,11 +647,13 @@ function projectScene(
   heatmapLayer: HeatmapLayer | null,
   width: number,
   graphHeight: number,
+  header: HeaderLayout | null,
   footer: FooterLayout | null,
   totalEdgeCount: number,
   options: ExportOptions = {},
 ): ProjectedScene {
-  const height = graphHeight + (footer ? footer.height : 0);
+  const graphTop = header ? header.height : 0;
+  const height = graphTop + graphHeight + (footer ? footer.height : 0);
   const exportScale = Math.max(width, height) / REFERENCE_VIEWPORT_SIZE;
   const edgeOpacity = getEdgeOpacity(totalEdgeCount, EXPORT_MIN_EDGE_OPACITY, EXPORT_MAX_EDGE_OPACITY);
   const showHeatmap = !!options.showHeatmap;
@@ -515,6 +664,7 @@ function projectScene(
     return {
       width,
       height,
+      graphTop,
       graphHeight,
       exportScale,
       nodes: [],
@@ -523,23 +673,31 @@ function projectScene(
       edgeOpacity,
       heatmapRect: null,
       labeledNodes: [],
+      header,
       footer,
     };
   }
 
-  const boundsWidth = bounds.maxX - bounds.minX || 1;
-  const boundsHeight = bounds.maxY - bounds.minY || 1;
-  const scale = Math.min(width / boundsWidth, graphHeight / boundsHeight);
-  const offsetX = (width - boundsWidth * scale) / 2;
-  const offsetY = (graphHeight - boundsHeight * scale) / 2;
+  const activeBounds: ExportBounds = { ...bounds };
+  const computeProjection = (b: ExportBounds) => {
+    const bw = b.maxX - b.minX || 1;
+    const bh = b.maxY - b.minY || 1;
+    const s = Math.min(width / bw, graphHeight / bh);
+    const ox = (width - bw * s) / 2;
+    const oy = (graphHeight - bh * s) / 2;
+    return {
+      scale: s,
+      toPxX: (gx: number): number => ox + (gx - b.minX) * s,
+      toPxY: (gy: number): number => graphTop + oy + (b.maxY - gy) * s,
+    };
+  };
 
-  const toPxX = (gx: number): number => offsetX + (gx - bounds.minX) * scale;
-  const toPxY = (gy: number): number => offsetY + (bounds.maxY - gy) * scale;
+  let proj = computeProjection(activeBounds);
 
   const projectedNodes = nodes.map((node) => ({
     ...node,
-    px: toPxX(node.x),
-    py: toPxY(node.y),
+    px: proj.toPxX(node.x),
+    py: proj.toPxY(node.y),
     radius: Math.max(1, node.size * exportScale),
   }));
 
@@ -564,10 +722,10 @@ function projectScene(
 
   let heatmapRect: ProjectedScene["heatmapRect"] = null;
   if (showHeatmap && heatmapLayer) {
-    const x1 = toPxX(heatmapLayer.bounds.minX);
-    const y1 = toPxY(heatmapLayer.bounds.maxY);
-    const x2 = toPxX(heatmapLayer.bounds.maxX);
-    const y2 = toPxY(heatmapLayer.bounds.minY);
+    const x1 = proj.toPxX(heatmapLayer.bounds.minX);
+    const y1 = proj.toPxY(heatmapLayer.bounds.maxY);
+    const x2 = proj.toPxX(heatmapLayer.bounds.maxX);
+    const y2 = proj.toPxY(heatmapLayer.bounds.minY);
     heatmapRect = {
       canvas: heatmapLayer.canvas,
       x: x1,
@@ -588,7 +746,7 @@ function projectScene(
       const cells = new Map<string, (typeof projectedNodes)[number][]>();
       for (const node of projectedNodes) {
         if (!node.label || node.size < labelRenderedSizeThreshold) continue;
-        const cellKey = `${Math.floor(node.px / cellSize)}:${Math.floor(node.py / cellSize)}`;
+        const cellKey = `${Math.floor(node.px / cellSize)}:${Math.floor((node.py - graphTop) / cellSize)}`;
         const bucket = cells.get(cellKey);
         if (bucket) bucket.push(node);
         else cells.set(cellKey, [node]);
@@ -609,9 +767,88 @@ function projectScene(
     }
   }
 
+  // Guarantee no rendered label or node overflows the graph box (e.g., on PDF or at large label sizes):
+  if (labeledNodes.length > 0) {
+    const labelMetrics = labeledNodes.map((node) => ({
+      offsetX: getLabelOffsetX(node.size, exportScale),
+      width: measureLabelTextWidth(node.displayLabel, node.fontSize),
+    }));
+    const marginX = Math.max(8, 12 * exportScale);
+    const marginY = Math.max(4, 5 * exportScale);
+
+    for (let pass = 0; pass < 2; pass++) {
+      let contentMinX = Infinity;
+      let contentMaxX = -Infinity;
+      let contentMinY = Infinity;
+      let contentMaxY = -Infinity;
+
+      for (const node of projectedNodes) {
+        if (node.px - node.radius < contentMinX) contentMinX = node.px - node.radius;
+        if (node.px + node.radius > contentMaxX) contentMaxX = node.px + node.radius;
+        if (node.py - node.radius < contentMinY) contentMinY = node.py - node.radius;
+        if (node.py + node.radius > contentMaxY) contentMaxY = node.py + node.radius;
+      }
+
+      for (let i = 0; i < labeledNodes.length; i++) {
+        const node = labeledNodes[i];
+        const { offsetX, width: labelW } = labelMetrics[i];
+        const lx1 = node.px + offsetX;
+        const lx2 = lx1 + labelW;
+        const ly1 = node.py - node.fontSize * 0.75;
+        const ly2 = node.py + node.fontSize * 0.45;
+        if (lx1 < contentMinX) contentMinX = lx1;
+        if (lx2 > contentMaxX) contentMaxX = lx2;
+        if (ly1 < contentMinY) contentMinY = ly1;
+        if (ly2 > contentMaxY) contentMaxY = ly2;
+      }
+
+      if (heatmapRect) {
+        if (heatmapRect.x < contentMinX) contentMinX = heatmapRect.x;
+        if (heatmapRect.x + heatmapRect.width > contentMaxX) contentMaxX = heatmapRect.x + heatmapRect.width;
+        if (heatmapRect.y < contentMinY) contentMinY = heatmapRect.y;
+        if (heatmapRect.y + heatmapRect.height > contentMaxY) contentMaxY = heatmapRect.y + heatmapRect.height;
+      }
+
+      const overflowLeft = Math.max(0, marginX - contentMinX);
+      const overflowRight = Math.max(0, contentMaxX - (width - marginX));
+      const overflowTop = Math.max(0, graphTop + marginY - contentMinY);
+      const overflowBottom = Math.max(0, contentMaxY - (graphTop + graphHeight - marginY));
+
+      if (overflowLeft <= 0.5 && overflowRight <= 0.5 && overflowTop <= 0.5 && overflowBottom <= 0.5) {
+        break;
+      }
+
+      activeBounds.minX -= overflowLeft / proj.scale;
+      activeBounds.maxX += overflowRight / proj.scale;
+      activeBounds.maxY += overflowTop / proj.scale;
+      activeBounds.minY -= overflowBottom / proj.scale;
+
+      proj = computeProjection(activeBounds);
+      for (const node of projectedNodes) {
+        node.px = proj.toPxX(node.x);
+        node.py = proj.toPxY(node.y);
+      }
+      for (const node of labeledNodes) {
+        node.px = proj.toPxX(node.x);
+        node.py = proj.toPxY(node.y);
+      }
+      if (showHeatmap && heatmapLayer && heatmapRect) {
+        const x1 = proj.toPxX(heatmapLayer.bounds.minX);
+        const y1 = proj.toPxY(heatmapLayer.bounds.maxY);
+        const x2 = proj.toPxX(heatmapLayer.bounds.maxX);
+        const y2 = proj.toPxY(heatmapLayer.bounds.minY);
+        heatmapRect.x = x1;
+        heatmapRect.y = y1;
+        heatmapRect.width = x2 - x1;
+        heatmapRect.height = y2 - y1;
+      }
+    }
+  }
+
   return {
     width,
     height,
+    graphTop,
     graphHeight,
     exportScale,
     nodes: projectedNodes,
@@ -620,27 +857,36 @@ function projectScene(
     edgeOpacity,
     heatmapRect,
     labeledNodes,
+    header,
     footer,
   };
 }
 
 /**
  * Computes total image dimensions (`max(width, totalHeight) === maxDimension`)
- * while reserving exact vertical space for the footer and keeping the graph proportional.
+ * while reserving exact vertical space for the header and footer and keeping the graph proportional.
  */
-function computeDimensionsWithFooter(
+function computeDimensionsWithChrome(
   bounds: ExportBounds | null,
   maxDimension: number,
   legendEntries: LegendEntry[],
   options: ExportOptions,
-): { width: number; graphHeight: number; footer: FooterLayout | null } {
+  recordsCount?: number,
+): { width: number; graphHeight: number; header: HeaderLayout | null; footer: FooterLayout | null } {
   const exportScale = maxDimension / REFERENCE_VIEWPORT_SIZE;
+  const layoutChrome = (targetWidth: number) => {
+    const header = layoutHeader(targetWidth, exportScale, options.source, options.extractedAt, recordsCount);
+    const footer = layoutFooter(targetWidth, exportScale, legendEntries);
+    const chromeHeight = (header ? header.height : 0) + (footer ? footer.height : 0);
+    return { header, footer, chromeHeight };
+  };
+
   if (!bounds) {
-    const footer = layoutFooter(maxDimension, exportScale, legendEntries, options.source, options.extractedAt);
-    const footerHeight = footer ? footer.height : 0;
+    const { header, footer, chromeHeight } = layoutChrome(maxDimension);
     return {
       width: maxDimension,
-      graphHeight: Math.max(1, maxDimension - footerHeight),
+      graphHeight: Math.max(1, maxDimension - chromeHeight),
+      header,
       footer,
     };
   }
@@ -650,33 +896,29 @@ function computeDimensionsWithFooter(
 
   if (boundsWidth >= boundsHeight) {
     let width = maxDimension;
-    let footer = layoutFooter(width, exportScale, legendEntries, options.source, options.extractedAt);
-    let footerHeight = footer ? footer.height : 0;
+    let { header, footer, chromeHeight } = layoutChrome(width);
     let graphHeight = Math.max(1, Math.round(width * (boundsHeight / boundsWidth)));
 
-    // If a nearly-square graph + footer would exceed maxDimension vertically, fit height to maxDimension:
-    if (graphHeight + footerHeight > maxDimension) {
-      graphHeight = Math.max(1, maxDimension - footerHeight);
+    // If a nearly-square graph + header/footer would exceed maxDimension vertically, fit height to maxDimension:
+    if (graphHeight + chromeHeight > maxDimension) {
+      graphHeight = Math.max(1, maxDimension - chromeHeight);
       width = Math.max(1, Math.round(graphHeight * (boundsWidth / boundsHeight)));
-      footer = layoutFooter(width, exportScale, legendEntries, options.source, options.extractedAt);
-      footerHeight = footer ? footer.height : 0;
-      graphHeight = Math.max(1, maxDimension - footerHeight);
+      ({ header, footer, chromeHeight } = layoutChrome(width));
+      graphHeight = Math.max(1, maxDimension - chromeHeight);
     }
 
-    return { width, graphHeight, footer };
+    return { width, graphHeight, header, footer };
   }
 
   // Portrait: total height is maxDimension, width scales proportionally to the graph area:
   let width = Math.max(1, Math.round(maxDimension * (boundsWidth / boundsHeight)));
-  let footer = layoutFooter(width, exportScale, legendEntries, options.source, options.extractedAt);
-  let footerHeight = footer ? footer.height : 0;
-  let graphHeight = Math.max(1, maxDimension - footerHeight);
+  let { header, footer, chromeHeight } = layoutChrome(width);
+  let graphHeight = Math.max(1, maxDimension - chromeHeight);
   width = Math.max(1, Math.round(graphHeight * (boundsWidth / boundsHeight)));
-  footer = layoutFooter(width, exportScale, legendEntries, options.source, options.extractedAt);
-  footerHeight = footer ? footer.height : 0;
-  graphHeight = Math.max(1, maxDimension - footerHeight);
+  ({ header, footer, chromeHeight } = layoutChrome(width));
+  graphHeight = Math.max(1, maxDimension - chromeHeight);
 
-  return { width, graphHeight, footer };
+  return { width, graphHeight, header, footer };
 }
 
 function renderSceneToCanvas(scene: ProjectedScene): HTMLCanvasElement {
@@ -692,10 +934,39 @@ function renderSceneToCanvas(scene: ProjectedScene): HTMLCanvasElement {
   ctx.fillStyle = "#ffffff";
   ctx.fillRect(0, 0, scene.width, scene.height);
 
-  // Clip graph region so elements never bleed into the footer:
+  // Header (centered bold title + attribution & API URL subtitles):
+  if (scene.header) {
+    const h = scene.header;
+    ctx.font = `700 ${h.titleFontSize}px ${LABEL_FONT_FAMILY}`;
+    ctx.fillStyle = "#111111";
+    for (const line of h.titleLines) {
+      const lineWidth = ctx.measureText(line.text).width;
+      const x = Math.max(h.paddingX, (scene.width - lineWidth) / 2);
+      ctx.fillText(line.text, x, line.y);
+    }
+
+    if (h.subtitleLines.length > 0) {
+      ctx.font = `400 ${h.subtitleFontSize}px ${LABEL_FONT_FAMILY}`;
+      ctx.fillStyle = "#444444";
+      for (const line of h.subtitleLines) {
+        const lineWidth = ctx.measureText(line.text).width;
+        const x = Math.max(h.paddingX, (scene.width - lineWidth) / 2);
+        ctx.fillText(line.text, x, line.y);
+      }
+    }
+
+    ctx.strokeStyle = "#dcdcdc";
+    ctx.lineWidth = Math.max(1, scene.exportScale);
+    ctx.beginPath();
+    ctx.moveTo(h.paddingX, scene.graphTop);
+    ctx.lineTo(scene.width - h.paddingX, scene.graphTop);
+    ctx.stroke();
+  }
+
+  // Clip graph region so elements never bleed into the header or footer:
   ctx.save();
   ctx.beginPath();
-  ctx.rect(0, 0, scene.width, scene.graphHeight);
+  ctx.rect(0, scene.graphTop, scene.width, scene.graphHeight);
   ctx.clip();
 
   // 1. Heatmap background OR edges:
@@ -732,17 +1003,20 @@ function renderSceneToCanvas(scene: ProjectedScene): HTMLCanvasElement {
 
   // 3. Labels:
   ctx.fillStyle = "#000000";
-  const labelPadding = 3 * scene.exportScale;
   for (const node of scene.labeledNodes) {
-    ctx.font = `normal ${node.fontSize}px Nunito, sans-serif`;
-    ctx.fillText(node.displayLabel, node.px + node.radius + labelPadding, node.py + node.fontSize / 3);
+    ctx.font = `${LABEL_FONT_WEIGHT} ${node.fontSize}px ${LABEL_FONT_FAMILY}`;
+    ctx.fillText(
+      node.displayLabel,
+      node.px + getLabelOffsetX(node.size, scene.exportScale),
+      node.py + node.fontSize / 3,
+    );
   }
   ctx.restore();
 
-  // 4. Footer (caption + OpenAlex query + extraction date):
+  // 4. Footer (caption):
   if (scene.footer) {
     const f = scene.footer;
-    const footerTop = scene.graphHeight;
+    const footerTop = scene.graphTop + scene.graphHeight;
 
     ctx.strokeStyle = "#dcdcdc";
     ctx.lineWidth = Math.max(1, scene.exportScale);
@@ -759,20 +1033,19 @@ function renderSceneToCanvas(scene: ProjectedScene): HTMLCanvasElement {
       ctx.beginPath();
       ctx.arc(discCx, discCy, f.discRadius, 0, Math.PI * 2);
       ctx.fill();
+      if (item.bordered) {
+        ctx.strokeStyle = "#000000";
+        ctx.lineWidth = Math.max(0.75, 0.75 * scene.exportScale);
+        ctx.stroke();
+      }
 
-      ctx.font = `normal ${f.fontSize}px Nunito, sans-serif`;
+      ctx.font = `400 ${f.fontSize}px ${LABEL_FONT_FAMILY}`;
       ctx.fillStyle = "#111111";
       ctx.fillText(item.label, textX, footerTop + item.y);
 
-      ctx.font = `normal ${f.detailFontSize}px Nunito, sans-serif`;
+      ctx.font = `400 ${f.detailFontSize}px ${LABEL_FONT_FAMILY}`;
       ctx.fillStyle = "#444444";
       ctx.fillText(item.details, textX + item.labelWidth, footerTop + item.y);
-    }
-
-    ctx.font = `normal ${f.metaFontSize}px Nunito, sans-serif`;
-    ctx.fillStyle = "#444444";
-    for (const line of f.metaLines) {
-      ctx.fillText(line.text, line.x, footerTop + line.y);
     }
   }
 
@@ -783,10 +1056,32 @@ function renderSceneToSVG(scene: ProjectedScene): string {
   const parts: string[] = [
     `<?xml version="1.0" encoding="utf-8"?>`,
     `<svg width="${scene.width}" height="${scene.height}" viewBox="0 0 ${scene.width} ${scene.height}" version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">`,
-    `<defs><clipPath id="graph-clip"><rect x="0" y="0" width="${scene.width}" height="${scene.graphHeight}" /></clipPath></defs>`,
+    `<defs><style>@import url("https://fonts.googleapis.com/css2?family=Roboto+Condensed:wght@300;400;700&amp;display=swap");</style><clipPath id="graph-clip"><rect x="0" y="${scene.graphTop}" width="${scene.width}" height="${scene.graphHeight}" /></clipPath></defs>`,
     `<rect width="${scene.width}" height="${scene.height}" fill="#ffffff" />`,
-    `<g clip-path="url(#graph-clip)">`,
   ];
+
+  if (scene.header) {
+    const h = scene.header;
+    const centerX = (scene.width / 2).toFixed(2);
+    const dividerWidth = Math.max(1, scene.exportScale);
+    const headerParts: string[] = [];
+    for (const line of h.titleLines) {
+      headerParts.push(
+        `<text x="${centerX}" y="${line.y.toFixed(2)}" text-anchor="middle" font-family="${LABEL_FONT_FAMILY}" font-weight="700" font-size="${h.titleFontSize.toFixed(2)}" fill="#111111">${escapeXml(line.text)}</text>`,
+      );
+    }
+    for (const line of h.subtitleLines) {
+      headerParts.push(
+        `<text x="${centerX}" y="${line.y.toFixed(2)}" text-anchor="middle" font-family="${LABEL_FONT_FAMILY}" font-weight="400" font-size="${h.subtitleFontSize.toFixed(2)}" fill="#444444">${escapeXml(line.text)}</text>`,
+      );
+    }
+    headerParts.push(
+      `<line x1="${h.paddingX.toFixed(2)}" y1="${scene.graphTop.toFixed(2)}" x2="${(scene.width - h.paddingX).toFixed(2)}" y2="${scene.graphTop.toFixed(2)}" stroke="#dcdcdc" stroke-width="${dividerWidth.toFixed(2)}" />`,
+    );
+    parts.push(`<g id="header">${headerParts.join("")}</g>`);
+  }
+
+  parts.push(`<g clip-path="url(#graph-clip)">`);
 
   // 1. Heatmap background OR edges:
   if (scene.heatmapRect) {
@@ -816,10 +1111,9 @@ function renderSceneToSVG(scene: ProjectedScene): string {
   parts.push(`<g id="nodes">${nodeParts.join("")}</g>`);
 
   // 3. Labels:
-  const labelPadding = 3 * scene.exportScale;
   const labelParts = scene.labeledNodes.map(
     (node) =>
-      `<text x="${(node.px + node.radius + labelPadding).toFixed(2)}" y="${(node.py + node.fontSize / 3).toFixed(2)}" font-family="Nunito, sans-serif" font-size="${node.fontSize.toFixed(2)}" fill="#000000">${escapeXml(node.displayLabel)}</text>`,
+      `<text x="${(node.px + getLabelOffsetX(node.size, scene.exportScale)).toFixed(2)}" y="${(node.py + node.fontSize / 3).toFixed(2)}" font-family="${LABEL_FONT_FAMILY}" font-weight="${LABEL_FONT_WEIGHT}" font-size="${node.fontSize.toFixed(2)}" fill="#000000">${escapeXml(node.displayLabel)}</text>`,
   );
   parts.push(`<g id="labels">${labelParts.join("")}</g>`);
   parts.push(`</g>`);
@@ -827,7 +1121,7 @@ function renderSceneToSVG(scene: ProjectedScene): string {
   // 4. Footer:
   if (scene.footer) {
     const f = scene.footer;
-    const footerTop = scene.graphHeight;
+    const footerTop = scene.graphTop + scene.graphHeight;
     const dividerWidth = Math.max(1, scene.exportScale);
     const footerParts: string[] = [
       `<line x1="${f.paddingX.toFixed(2)}" y1="${footerTop.toFixed(2)}" x2="${(scene.width - f.paddingX).toFixed(2)}" y2="${footerTop.toFixed(2)}" stroke="#dcdcdc" stroke-width="${dividerWidth.toFixed(2)}" />`,
@@ -837,15 +1131,12 @@ function renderSceneToSVG(scene: ProjectedScene): string {
       const discCx = item.x + f.discRadius;
       const discCy = footerTop + item.y - f.fontSize * 0.32;
       const textX = item.x + f.discRadius * 2 + f.fontSize * 0.45;
+      const borderAttr = item.bordered
+        ? ` stroke="#000000" stroke-width="${Math.max(0.75, 0.75 * scene.exportScale).toFixed(2)}"`
+        : "";
       footerParts.push(
-        `<circle cx="${discCx.toFixed(2)}" cy="${discCy.toFixed(2)}" r="${f.discRadius.toFixed(2)}" fill="${escapeXml(item.color)}" />`,
-        `<text x="${textX.toFixed(2)}" y="${(footerTop + item.y).toFixed(2)}" font-family="Nunito, sans-serif" font-size="${f.fontSize.toFixed(2)}" fill="#111111">${escapeXml(item.label)}<tspan font-size="${f.detailFontSize.toFixed(2)}" fill="#444444">${escapeXml(item.details)}</tspan></text>`,
-      );
-    }
-
-    for (const line of f.metaLines) {
-      footerParts.push(
-        `<text x="${line.x.toFixed(2)}" y="${(footerTop + line.y).toFixed(2)}" font-family="Nunito, sans-serif" font-size="${f.metaFontSize.toFixed(2)}" fill="#444444">${escapeXml(line.text)}</text>`,
+        `<circle cx="${discCx.toFixed(2)}" cy="${discCy.toFixed(2)}" r="${f.discRadius.toFixed(2)}" fill="${escapeXml(item.color)}"${borderAttr} />`,
+        `<text x="${textX.toFixed(2)}" y="${(footerTop + item.y).toFixed(2)}" font-family="${LABEL_FONT_FAMILY}" font-weight="400" font-size="${f.fontSize.toFixed(2)}" fill="#111111">${escapeXml(item.label)}<tspan font-size="${f.detailFontSize.toFixed(2)}" fill="#444444">${escapeXml(item.details)}</tspan></text>`,
       );
     }
 
@@ -951,110 +1242,175 @@ function buildSingleImagePdf(
   return output;
 }
 
-export function saveGEXF(graph: Graph, fileName: string, options: ExportOptions = {}): void {
-  // GEXF always preserves visible edges regardless of heatmap mode:
-  const gexfString = write(getVisibleSubgraph(graph, options.hiddenPartitions));
-  saveAs(new Blob([gexfString], { type: "application/xml;charset=utf-8" }), fileName);
+interface PreparedExportBase {
+  visibleGraph: Graph;
+  nodes: PositionedNode[];
+  heatmapLayer: HeatmapLayer | null;
+  bounds: ExportBounds | null;
+  legendEntries: LegendEntry[];
+  recordsCount?: number;
 }
 
-export function saveSVG(graph: Graph, fileName: string, options: ExportOptions = {}): void {
+function prepareExportBase(graph: Graph, options: ExportOptions = {}): PreparedExportBase {
   const visibleGraph = getVisibleSubgraph(graph, options.hiddenPartitions);
-  const nodes = extractVisibleNodes(visibleGraph);
+  const nodes = extractVisibleNodes(visibleGraph, options.hiddenPartitions);
   const heatmapLayer = options.showHeatmap ? renderHeatmapLayer(visibleGraph, { maxDimension: 2048 }) : null;
-  const bounds = computeGraphBounds(nodes, heatmapLayer);
+  const bounds = computeGraphBounds(nodes, heatmapLayer, options);
   const legendEntries = buildLegendEntries(visibleGraph, options);
-  const { width, graphHeight, footer } = computeDimensionsWithFooter(bounds, SVG_MAX_DIMENSION, legendEntries, options);
+  const rawEntriesCount = graph.getAttribute("entriescount");
+  const recordsCount = typeof rawEntriesCount === "number" && isFinite(rawEntriesCount) ? rawEntriesCount : undefined;
+  return { visibleGraph, nodes, heatmapLayer, bounds, legendEntries, recordsCount };
+}
+
+function buildGEXFString(visibleGraph: Graph): string {
+  // GEXF always preserves visible edges regardless of heatmap mode:
+  return write(visibleGraph);
+}
+
+function buildSVGString(base: PreparedExportBase, totalEdgeCount: number, options: ExportOptions = {}): string {
+  const { width, graphHeight, header, footer } = computeDimensionsWithChrome(
+    base.bounds,
+    SVG_MAX_DIMENSION,
+    base.legendEntries,
+    options,
+    base.recordsCount,
+  );
   const scene = projectScene(
-    visibleGraph,
-    nodes,
-    bounds,
-    heatmapLayer,
+    base.visibleGraph,
+    base.nodes,
+    base.bounds,
+    base.heatmapLayer,
     width,
     graphHeight,
+    header,
     footer,
-    graph.size,
+    totalEdgeCount,
     options,
   );
-  const svgString = renderSceneToSVG(scene);
-  saveAs(new Blob([svgString], { type: "image/svg+xml;charset=utf-8" }), fileName);
+  return renderSceneToSVG(scene);
 }
 
-export async function savePNG(graph: Graph, fileName: string, options: ExportOptions = {}): Promise<void> {
-  const visibleGraph = getVisibleSubgraph(graph, options.hiddenPartitions);
-  const nodes = extractVisibleNodes(visibleGraph);
-  const heatmapLayer = options.showHeatmap ? renderHeatmapLayer(visibleGraph, { maxDimension: 2048 }) : null;
-  const bounds = computeGraphBounds(nodes, heatmapLayer);
-  const legendEntries = buildLegendEntries(visibleGraph, options);
-  const { width, graphHeight, footer } = computeDimensionsWithFooter(bounds, PNG_MAX_DIMENSION, legendEntries, options);
+async function buildPNGBlob(
+  base: PreparedExportBase,
+  totalEdgeCount: number,
+  options: ExportOptions = {},
+): Promise<Blob> {
+  await ensureExportFontsLoaded();
+  const { width, graphHeight, header, footer } = computeDimensionsWithChrome(
+    base.bounds,
+    PNG_MAX_DIMENSION,
+    base.legendEntries,
+    options,
+    base.recordsCount,
+  );
   const scene = projectScene(
-    visibleGraph,
-    nodes,
-    bounds,
-    heatmapLayer,
+    base.visibleGraph,
+    base.nodes,
+    base.bounds,
+    base.heatmapLayer,
     width,
     graphHeight,
+    header,
     footer,
-    graph.size,
+    totalEdgeCount,
     options,
   );
   const canvas = renderSceneToCanvas(scene);
-  const blob = await canvasToBlob(canvas, "image/png");
-  saveAs(blob, fileName);
+  return canvasToBlob(canvas, "image/png");
 }
 
-export async function savePDF(graph: Graph, fileName: string, options: ExportOptions = {}): Promise<void> {
-  const visibleGraph = getVisibleSubgraph(graph, options.hiddenPartitions);
-  const nodes = extractVisibleNodes(visibleGraph);
-  const heatmapLayer = options.showHeatmap ? renderHeatmapLayer(visibleGraph, { maxDimension: 2048 }) : null;
-  const bounds = computeGraphBounds(nodes, heatmapLayer);
-  const legendEntries = buildLegendEntries(visibleGraph, options);
-
-  const boundsWidth = bounds ? bounds.maxX - bounds.minX || 1 : 1;
-  const boundsHeight = bounds ? bounds.maxY - bounds.minY || 1 : 1;
+async function buildPDFBytes(
+  base: PreparedExportBase,
+  totalEdgeCount: number,
+  options: ExportOptions = {},
+): Promise<Uint8Array> {
+  await ensureExportFontsLoaded();
+  const boundsWidth = base.bounds ? base.bounds.maxX - base.bounds.minX || 1 : 1;
+  const boundsHeight = base.bounds ? base.bounds.maxY - base.bounds.minY || 1 : 1;
 
   // Choose A4 landscape when wider than tall, portrait otherwise, to minimize empty space:
   const isLandscape = boundsWidth >= boundsHeight;
   const pageWidthPt = isLandscape ? A4_LONG_PT : A4_SHORT_PT;
   const pageHeightPt = isLandscape ? A4_SHORT_PT : A4_LONG_PT;
 
-  const availWidthPt = pageWidthPt - 2 * PDF_MARGIN_PT;
-  const availHeightPt = pageHeightPt - 2 * PDF_MARGIN_PT;
+  const availWidthPt = pageWidthPt - 2 * PDF_MARGIN_X_PT;
+  const availHeightPt = pageHeightPt - 2 * PDF_MARGIN_Y_PT;
 
-  // Render full printable A4 region at 300 DPI so the graph fills the space above the footer:
+  // Render full printable A4 region at 300 DPI so the graph fills the space between header and footer:
   const pxPerPt = PDF_DPI / 72;
   const imgPxWidth = Math.max(1, Math.round(availWidthPt * pxPerPt));
   const imgPxHeight = Math.max(1, Math.round(availHeightPt * pxPerPt));
   const exportScale = Math.max(imgPxWidth, imgPxHeight) / REFERENCE_VIEWPORT_SIZE;
 
-  const footer = layoutFooter(imgPxWidth, exportScale, legendEntries, options.source, options.extractedAt);
+  const header = layoutHeader(imgPxWidth, exportScale, options.source, options.extractedAt, base.recordsCount);
+  const footer = layoutFooter(imgPxWidth, exportScale, base.legendEntries);
+  const headerHeight = header ? header.height : 0;
   const footerHeight = footer ? footer.height : 0;
-  const graphHeight = Math.max(1, imgPxHeight - footerHeight);
+  const graphHeight = Math.max(1, imgPxHeight - headerHeight - footerHeight);
 
   const scene = projectScene(
-    visibleGraph,
-    nodes,
-    bounds,
-    heatmapLayer,
+    base.visibleGraph,
+    base.nodes,
+    base.bounds,
+    base.heatmapLayer,
     imgPxWidth,
     graphHeight,
+    header,
     footer,
-    graph.size,
+    totalEdgeCount,
     options,
   );
   const canvas = renderSceneToCanvas(scene);
   const jpegBlob = await canvasToBlob(canvas, "image/jpeg", 0.95);
   const jpegBytes = new Uint8Array(await jpegBlob.arrayBuffer());
 
-  const pdfBytes = buildSingleImagePdf(
+  return buildSingleImagePdf(
     jpegBytes,
     imgPxWidth,
     imgPxHeight,
     pageWidthPt,
     pageHeightPt,
-    PDF_MARGIN_PT,
-    PDF_MARGIN_PT,
+    PDF_MARGIN_X_PT,
+    PDF_MARGIN_Y_PT,
     availWidthPt,
     availHeightPt,
   );
+}
+
+export async function buildAllStaticExports(
+  graph: Graph,
+  options: ExportOptions = {},
+): Promise<{ gexf: Uint8Array; svg: Uint8Array; png: Uint8Array; pdf: Uint8Array }> {
+  await ensureExportFontsLoaded();
+  const encoder = new TextEncoder();
+  const base = prepareExportBase(graph, options);
+  const gexf = encoder.encode(buildGEXFString(base.visibleGraph));
+  const svg = encoder.encode(buildSVGString(base, graph.size, options));
+  const pngBlob = await buildPNGBlob(base, graph.size, options);
+  const png = new Uint8Array(await pngBlob.arrayBuffer());
+  const pdf = await buildPDFBytes(base, graph.size, options);
+  return { gexf, svg, png, pdf };
+}
+
+export function saveGEXF(graph: Graph, fileName: string, options: ExportOptions = {}): void {
+  const gexfString = buildGEXFString(getVisibleSubgraph(graph, options.hiddenPartitions));
+  saveAs(new Blob([gexfString], { type: "application/xml;charset=utf-8" }), fileName);
+}
+
+export function saveSVG(graph: Graph, fileName: string, options: ExportOptions = {}): void {
+  const base = prepareExportBase(graph, options);
+  const svgString = buildSVGString(base, graph.size, options);
+  saveAs(new Blob([svgString], { type: "image/svg+xml;charset=utf-8" }), fileName);
+}
+
+export async function savePNG(graph: Graph, fileName: string, options: ExportOptions = {}): Promise<void> {
+  const base = prepareExportBase(graph, options);
+  const blob = await buildPNGBlob(base, graph.size, options);
+  saveAs(blob, fileName);
+}
+
+export async function savePDF(graph: Graph, fileName: string, options: ExportOptions = {}): Promise<void> {
+  const base = prepareExportBase(graph, options);
+  const pdfBytes = await buildPDFBytes(base, graph.size, options);
   saveAs(new Blob([pdfBytes], { type: "application/pdf" }), fileName);
 }

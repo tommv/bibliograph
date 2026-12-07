@@ -12,13 +12,20 @@ import {
 } from "react-icons/fa6";
 import Sigma from "sigma";
 
-import { DEFAULT_METADATA_COLOR, FIELDS_META } from "../lib/consts";
+import { DEFAULT_METADATA_COLOR, FIELDS_META, LABEL_FONT_FAMILY, LABEL_FONT_WEIGHT } from "../lib/consts";
 import { HeatmapLayer, renderHeatmapLayer } from "../lib/getHeatmap";
 import { prepareLabelAdjustItems, stepLabelAdjust } from "../lib/labelAdjust";
 import { saveHTML } from "../lib/saveHTML";
 import { ExportOptions, saveGEXF, savePDF, savePNG, saveSVG } from "../lib/saveHelpers";
+import { saveAllZip } from "../lib/saveZip";
 import { CustomFieldTypes, DataSource, FIELD_IDS, FieldIndices, FiltersType } from "../lib/types";
-import { drawNodeHover, drawNodeLabel, getEdgeOpacity, getSigmaLabelSettings } from "../lib/utils";
+import {
+  HoverPaddedNodeCircleProgram,
+  drawNodeHover,
+  drawNodeLabel,
+  getEdgeOpacity,
+  getSigmaLabelSettings,
+} from "../lib/utils";
 import "./Viz.css";
 
 interface PropsType {
@@ -41,12 +48,16 @@ interface StateType {
   hiddenPartitions: Set<string>;
   showHeatmap: boolean;
   isAdjustingLabels: boolean;
+  isExportingZip: boolean;
 }
 
 const DURATION = 200;
 const DEFAULT_LABEL_DENSITY_LEVEL = 50;
 const DEFAULT_LABEL_SIZE_LEVEL = 100;
 const LABEL_ADJUST_DURATION_MS = 2000;
+const LARGE_EDGE_COUNT_THRESHOLD = 5000;
+const LARGE_NODE_COUNT_THRESHOLD = 3000;
+const LABEL_DENSITY_DEBOUNCE_MS = 80;
 // Sigma's default zoom factor is 1.5; cube-rooting makes 3 clicks equal 1 default step:
 const ZOOM_FACTOR = Math.pow(1.5, 1 / 3);
 
@@ -56,26 +67,65 @@ class Viz extends Component<PropsType, StateType> {
   sigma?: Sigma;
   heatmapLayer: HeatmapLayer | null = null;
   labelAdjustRafId: number | null = null;
+  labelAdjustMovedAny = false;
+  labelAdjustRefsMoved = false;
+  labelDensityTimer: number | null = null;
+  labelSizeScale: number = (this.props.initialLabelSizeLevel ?? DEFAULT_LABEL_SIZE_LEVEL) / 100;
+  nodesByPartition: Map<string, string[]> = new Map();
+  countsByType: Map<string, number> = new Map();
+  unindexedPartitions: Set<string> = new Set(this.props.initialHiddenPartitions ?? []);
   state: StateType = {
     labelDensityLevel: this.props.initialLabelDensityLevel ?? DEFAULT_LABEL_DENSITY_LEVEL,
     labelSizeLevel: this.props.initialLabelSizeLevel ?? DEFAULT_LABEL_SIZE_LEVEL,
     hiddenPartitions: new Set<string>(this.props.initialHiddenPartitions ?? []),
     showHeatmap: this.props.initialShowHeatmap ?? false,
     isAdjustingLabels: false,
+    isExportingZip: false,
   };
+
+  constructor(props: PropsType) {
+    super(props);
+    this.indexGraphPartitions(props.graph);
+  }
+
+  indexGraphPartitions(graph: Graph): void {
+    const nodesByPartition = new Map<string, string[]>();
+    const countsByType = new Map<string, number>();
+    graph.forEachNode((node, attrs) => {
+      const dataType = typeof attrs.dataType === "string" ? attrs.dataType : "";
+      if (!dataType) return;
+      countsByType.set(dataType, (countsByType.get(dataType) || 0) + 1);
+      const list = nodesByPartition.get(dataType);
+      if (list) list.push(node);
+      else nodesByPartition.set(dataType, [node]);
+    });
+    this.nodesByPartition = nodesByPartition;
+    this.countsByType = countsByType;
+  }
+
+  clearLabelDensityTimer(): void {
+    if (this.labelDensityTimer !== null) {
+      window.clearTimeout(this.labelDensityTimer);
+      this.labelDensityTimer = null;
+    }
+  }
 
   // React lifecycle:
   componentDidMount(): void {
     this.initSigma();
   }
   componentWillUnmount(): void {
+    this.clearLabelDensityTimer();
     this.stopLabelAdjust(false);
     this.killSigma();
   }
   componentDidUpdate(prevProps: PropsType): void {
     if (prevProps.graph !== this.props.graph) {
+      this.clearLabelDensityTimer();
       this.stopLabelAdjust(false);
       this.heatmapLayer = null;
+      this.unindexedPartitions = new Set();
+      this.indexGraphPartitions(this.props.graph);
       this.setState({ hiddenPartitions: new Set<string>(), showHeatmap: false, isAdjustingLabels: false }, () => {
         if (this.props.graph) {
           this.initSigma();
@@ -88,6 +138,7 @@ class Viz extends Component<PropsType, StateType> {
 
   // Sigma lifecycle:
   killSigma(): void {
+    this.clearLabelDensityTimer();
     this.stopLabelAdjust(false);
     if (this.sigma) {
       this.sigma.kill();
@@ -100,31 +151,54 @@ class Viz extends Component<PropsType, StateType> {
     if (this.sigma) this.killSigma();
 
     const edgeOpacity = getEdgeOpacity(this.props.graph.size);
+    const isLargeEdgeGraph = this.props.graph.size > LARGE_EDGE_COUNT_THRESHOLD;
+    const isLargeNodeGraph = this.props.graph.order > LARGE_NODE_COUNT_THRESHOLD;
 
     this.sigma = new Sigma(this.props.graph, this.domRoot.current, {
-      labelFont: "Nunito, sans-serif",
+      labelFont: LABEL_FONT_FAMILY,
+      labelWeight: LABEL_FONT_WEIGHT,
       stagePadding: 5,
-      defaultDrawNodeLabel: (context, data, settings) =>
-        drawNodeLabel(context, data, settings, this.state.labelSizeLevel / 100),
-      defaultDrawNodeHover: (context, data, settings) =>
-        drawNodeHover(context, data, settings, this.state.labelSizeLevel / 100),
+      hideEdgesOnMove: isLargeEdgeGraph,
+      hideLabelsOnMove: isLargeNodeGraph,
+      nodeProgramClasses: {
+        circle: HoverPaddedNodeCircleProgram,
+      },
+      defaultDrawNodeLabel: (context, data, settings) => drawNodeLabel(context, data, settings, this.labelSizeScale),
+      defaultDrawNodeHover: drawNodeHover,
       defaultEdgeColor: `rgba(80, 80, 80, ${edgeOpacity.toFixed(3)})`,
       minEdgeThickness: 0.1,
-      nodeReducer: (_node, data) => ({
-        ...data,
-        hidden: this.state.hiddenPartitions.has(data.dataType),
-      }),
-      edgeReducer: (_edge, data) => ({
-        ...data,
-        hidden: this.state.showHeatmap,
-        size: (data.size || 1) * 0.3,
-      }),
+      nodeReducer: (_node, data) => {
+        if (data.dataType === "refs") {
+          data.hidden = false;
+          if (this.state.hiddenPartitions.has("refs")) {
+            data.label = null;
+          }
+        } else {
+          data.hidden = this.state.hiddenPartitions.has(data.dataType);
+        }
+        return data;
+      },
+      edgeReducer: (_edge, data) => {
+        data.hidden = this.state.showHeatmap;
+        data.size = (data.size || 1) * 0.3;
+        return data;
+      },
       ...getSigmaLabelSettings(this.state.labelDensityLevel),
     });
 
     this.sigma.on("afterRender", () => {
       this.drawHeatmapLayer();
     });
+
+    if (typeof document !== "undefined" && document.fonts) {
+      Promise.all([
+        document.fonts.load(`${LABEL_FONT_WEIGHT} 14px ${LABEL_FONT_FAMILY}`),
+        document.fonts.load(`400 14px ${LABEL_FONT_FAMILY}`),
+        document.fonts.load(`700 14px ${LABEL_FONT_FAMILY}`),
+      ]).then(() => {
+        if (this.sigma) this.sigma.scheduleRender();
+      });
+    }
   }
 
   // Heatmap overlay:
@@ -149,7 +223,7 @@ class Viz extends Component<PropsType, StateType> {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
 
-    if (!sigma || !this.state.showHeatmap || this.state.hiddenPartitions.has("refs")) {
+    if (!sigma || !this.state.showHeatmap) {
       return;
     }
 
@@ -173,7 +247,11 @@ class Viz extends Component<PropsType, StateType> {
       (prevState) => ({ showHeatmap: !prevState.showHeatmap }),
       () => {
         if (this.sigma) {
-          this.sigma.refresh();
+          this.sigma.refresh({
+            partialGraph: { edges: this.props.graph.edges() },
+            skipIndexation: true,
+            schedule: true,
+          });
         }
         this.drawHeatmapLayer();
       },
@@ -245,6 +323,17 @@ class Viz extends Component<PropsType, StateType> {
       cancelAnimationFrame(this.labelAdjustRafId);
       this.labelAdjustRafId = null;
     }
+    const movedAny = this.labelAdjustMovedAny;
+    const refsMoved = this.labelAdjustRefsMoved;
+    this.labelAdjustMovedAny = false;
+    this.labelAdjustRefsMoved = false;
+
+    if (updateState && refsMoved) {
+      this.heatmapLayer = null;
+    }
+    if (updateState && movedAny && this.sigma) {
+      this.sigma.scheduleRefresh();
+    }
     if (updateState && this.state.isAdjustingLabels) {
       this.setState({ isAdjustingLabels: false });
     }
@@ -256,13 +345,11 @@ class Viz extends Component<PropsType, StateType> {
     }
     if (!this.sigma) return;
 
-    const items = prepareLabelAdjustItems(
-      this.props.graph,
-      this.state.hiddenPartitions,
-      this.state.labelSizeLevel / 100,
-    );
+    const items = prepareLabelAdjustItems(this.props.graph, this.state.hiddenPartitions, this.labelSizeScale);
     if (items.length < 2) return;
 
+    this.labelAdjustMovedAny = false;
+    this.labelAdjustRefsMoved = false;
     this.setState({ isAdjustingLabels: true });
     const startTime = performance.now();
     let lastTime = startTime;
@@ -276,9 +363,14 @@ class Viz extends Component<PropsType, StateType> {
       const dt = now - lastTime;
       lastTime = now;
 
-      const { movedCount, refsMoved } = stepLabelAdjust(this.props.graph, this.sigma, items, dt);
+      const { movedCount, refsMoved } = stepLabelAdjust(this.props.graph, this.sigma, items, dt, {
+        skipEdges: this.state.showHeatmap,
+      });
+      if (movedCount > 0) {
+        this.labelAdjustMovedAny = true;
+      }
       if (refsMoved) {
-        this.heatmapLayer = null;
+        this.labelAdjustRefsMoved = true;
       }
 
       if (movedCount === 0) {
@@ -305,24 +397,55 @@ class Viz extends Component<PropsType, StateType> {
         return { hiddenPartitions };
       },
       () => {
-        if (this.sigma) {
-          this.sigma.refresh();
+        if (!this.sigma) return;
+
+        const affectedNodes = this.nodesByPartition.get(partition) || [];
+        const affectedEdges = new Set<string>();
+        // Toggling `refs` only hides/shows its labels, leaving ref nodes, edges, and heatmap intact:
+        if (partition !== "refs" && !this.state.showHeatmap) {
+          for (const node of affectedNodes) {
+            this.props.graph.forEachEdge(node, (edge) => affectedEdges.add(edge));
+          }
         }
+
+        const needsIndexation = this.unindexedPartitions.has(partition) && !this.state.hiddenPartitions.has(partition);
+        if (needsIndexation) {
+          this.unindexedPartitions.delete(partition);
+        }
+
+        this.sigma.refresh({
+          partialGraph: {
+            nodes: affectedNodes,
+            edges: Array.from(affectedEdges),
+          },
+          skipIndexation: !needsIndexation,
+          schedule: true,
+        });
       },
     );
   }
   setLabelDensityLevel(level: number): void {
     this.setState({ labelDensityLevel: level });
-    if (this.sigma) {
+    if (!this.sigma) return;
+
+    this.clearLabelDensityTimer();
+    if (this.props.graph.size > LARGE_EDGE_COUNT_THRESHOLD) {
+      this.labelDensityTimer = window.setTimeout(() => {
+        this.labelDensityTimer = null;
+        if (this.sigma) {
+          this.sigma.setSettings(getSigmaLabelSettings(level));
+        }
+      }, LABEL_DENSITY_DEBOUNCE_MS);
+    } else {
       this.sigma.setSettings(getSigmaLabelSettings(level));
     }
   }
   setLabelSizeLevel(level: number): void {
-    this.setState({ labelSizeLevel: level }, () => {
-      if (this.sigma) {
-        this.sigma.refresh();
-      }
-    });
+    this.labelSizeScale = level / 100;
+    this.setState({ labelSizeLevel: level });
+    if (this.sigma) {
+      this.sigma.scheduleRender();
+    }
   }
   zoom(ratio?: number): void {
     if (!this.sigma) return;
@@ -349,15 +472,19 @@ class Viz extends Component<PropsType, StateType> {
     };
   }
 
+  async exportZip(): Promise<void> {
+    if (this.state.isExportingZip) return;
+    this.setState({ isExportingZip: true });
+    try {
+      await saveAllZip(this.props.graph, "bibliograph-export.zip", this.getExportOptions());
+    } finally {
+      this.setState({ isExportingZip: false });
+    }
+  }
+
   render(): JSX.Element {
     const allVisibleFields = this.props.graph.getAttribute("allVisibleFields");
-    const countsByType = new Map<string, number>();
-    this.props.graph.forEachNode((_, attrs) => {
-      const dataType = typeof attrs.dataType === "string" ? attrs.dataType : "";
-      if (dataType) {
-        countsByType.set(dataType, (countsByType.get(dataType) || 0) + 1);
-      }
-    });
+    const countsByType = this.countsByType;
 
     const formatCaptionDetails = (count: number, threshold: number | undefined, isRecords = false): string => {
       const thresholdText =
@@ -402,6 +529,14 @@ class Viz extends Component<PropsType, StateType> {
           >
             <FaDownload /> <strong>HTML</strong>
           </button>
+          <button
+            className="btn"
+            disabled={this.state.isExportingZip}
+            onClick={() => this.exportZip()}
+            title="Download a ZIP folder containing GEXF, SVG, PNG, PDF, and HTML exports"
+          >
+            <FaDownload /> <strong>{this.state.isExportingZip ? "ZIP..." : "ZIP (ALL)"}</strong>
+          </button>
           {this.props.standalone ? (
             <a className="btn right" href="https://bibliograph.it" target="_blank" rel="noopener noreferrer">
               <FaArrowUpRightFromSquare /> Use <strong>Bibliograph.it</strong> online
@@ -418,51 +553,53 @@ class Viz extends Component<PropsType, StateType> {
           <div className="sigma-container" ref={this.domRoot} />
 
           <div className="controls">
-            <span className="btn-wrapper">
-              <button className="btn" onClick={() => this.zoom(1)} title="Zoomer">
+            <span className="btn-wrapper" data-tooltip="Zoom in">
+              <button className="btn" onClick={() => this.zoom(1)} aria-label="Zoom in">
                 <FaSearchPlus />
               </button>
             </span>
-            <span className="btn-wrapper">
-              <button className="btn" onClick={() => this.zoom(-1)} title="Unzoom">
+            <span className="btn-wrapper" data-tooltip="Zoom out">
+              <button className="btn" onClick={() => this.zoom(-1)} aria-label="Zoom out">
                 <FaSearchMinus />
               </button>
             </span>
-            <span className="btn-wrapper">
-              <button className="btn" onClick={() => this.zoom()} title="Zoom">
+            <span className="btn-wrapper" data-tooltip="Reset view">
+              <button className="btn" onClick={() => this.zoom()} aria-label="Reset view">
                 <FaDotCircle />
               </button>
             </span>
-            <span className="btn-wrapper">
-              <button className="btn" onClick={() => this.rotateGraphClockwise(10)} title="Rotate 10° clockwise">
+            <span className="btn-wrapper" data-tooltip="Rotate 10° clockwise">
+              <button className="btn" onClick={() => this.rotateGraphClockwise(10)} aria-label="Rotate 10° clockwise">
                 <FaRotateRight />
               </button>
             </span>
-            <span className="btn-wrapper">
-              <button className="btn" onClick={() => this.mirrorGraphHorizontally()} title="Mirror horizontally">
+            <span className="btn-wrapper" data-tooltip="Mirror horizontally">
+              <button className="btn" onClick={() => this.mirrorGraphHorizontally()} aria-label="Mirror horizontally">
                 <FaArrowsLeftRight />
               </button>
             </span>
-            <span className="btn-wrapper">
+            <span
+              className="btn-wrapper"
+              data-tooltip={this.state.showHeatmap ? "Show edges (hide heatmap)" : "Hide edges and show heatmap"}
+            >
               <button
                 className={`btn${this.state.showHeatmap ? " primary" : ""}`}
                 onClick={() => this.toggleHeatmap()}
                 aria-pressed={this.state.showHeatmap}
-                title={this.state.showHeatmap ? "Show edges (hide heatmap)" : "Hide edges and show heatmap background"}
+                aria-label={this.state.showHeatmap ? "Show edges (hide heatmap)" : "Hide edges and show heatmap"}
               >
                 <FaFire />
               </button>
             </span>
-            <span className="btn-wrapper">
+            <span
+              className="btn-wrapper"
+              data-tooltip={this.state.isAdjustingLabels ? "Stop label adjust" : "Adjust overlapping labels (2s)"}
+            >
               <button
                 className={`btn${this.state.isAdjustingLabels ? " primary" : ""}`}
                 onClick={() => this.toggleLabelAdjust()}
                 aria-pressed={this.state.isAdjustingLabels}
-                title={
-                  this.state.isAdjustingLabels
-                    ? "Stop label adjust"
-                    : "Run slow label adjust (stops automatically after 2s)"
-                }
+                aria-label={this.state.isAdjustingLabels ? "Stop label adjust" : "Adjust overlapping labels (2s)"}
               >
                 <FaTags />
               </button>
@@ -518,7 +655,15 @@ class Viz extends Component<PropsType, StateType> {
                   role="button"
                   tabIndex={0}
                   aria-pressed={!isHidden}
-                  title={isHidden ? `Show ${label}` : `Hide ${label}`}
+                  title={
+                    field === "refs"
+                      ? isHidden
+                        ? `Show ${label} labels`
+                        : `Hide ${label} labels`
+                      : isHidden
+                        ? `Show ${label}`
+                        : `Hide ${label}`
+                  }
                   onClick={() => this.togglePartition(field)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" || e.key === " ") {
@@ -527,7 +672,11 @@ class Viz extends Component<PropsType, StateType> {
                     }
                   }}
                 >
-                  <span className="color-disc" style={{ background: color }} /> {label}
+                  <span
+                    className={`color-disc${field === "refs" ? " has-border" : ""}`}
+                    style={{ background: color }}
+                  />{" "}
+                  {label}
                   <span className="caption-details">{details}</span>
                 </span>
               );
