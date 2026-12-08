@@ -62,6 +62,10 @@ const Home: FC<{
       <div className="row">
         <div className="6 col">
           <label htmlFor="query-url">Copy the API URL provided through the share button in OpenAlex:</label>
+          <p className="query-note">
+            (N.B: If your query returns more than 10,000 works, only the first 10,000 will be extracted. Please ensure
+            that you sort your OpenAlex results (by citation count, date, etc.) with this limit in mind.)
+          </p>
           <div className="flex-row">
             <textarea
               id="query-url"

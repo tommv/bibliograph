@@ -94,12 +94,21 @@ iframe {
   text-align: left;
 }
 
+.Home .query-note {
+  margin: 0.2em 0 0.4em;
+  font-size: 0.85em;
+  line-height: 1.35;
+  color: #555;
+}
+
 .Home #query-url {
   flex-grow: 1;
   width: 100%;
   margin: 0;
   box-sizing: border-box;
   font-family: Nunito, sans-serif;
+  font-size: 0.82em;
+  line-height: 1.35;
   resize: vertical;
 }
 

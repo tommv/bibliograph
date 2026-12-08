@@ -21,11 +21,11 @@ export async function cleanFieldValues(input: ReturnType<GetValue>): Promise<Fie
     s
       ? typeof s === "string"
         ? [
-          {
-            id: s,
-            label: s,
-          },
-        ]
+            {
+              id: s,
+              label: s,
+            },
+          ]
         : [s]
       : [],
   );
@@ -73,11 +73,11 @@ export const FIELDS_META: Record<
     getValues: (work: Work) =>
       work.primary_topic?.field
         ? [
-          {
-            id: work.primary_topic?.field.id,
-            label: work.primary_topic?.field.display_name,
-          },
-        ]
+            {
+              id: work.primary_topic?.field.id,
+              label: work.primary_topic?.field.display_name,
+            },
+          ]
         : [],
   },
   funders: {
@@ -120,11 +120,11 @@ export const FIELDS_META: Record<
     getValues: (work: Work) =>
       work.primary_topic?.subfield
         ? [
-          {
-            id: work.primary_topic?.subfield.id,
-            label: work.primary_topic?.subfield.display_name,
-          },
-        ]
+            {
+              id: work.primary_topic?.subfield.id,
+              label: work.primary_topic?.subfield.display_name,
+            },
+          ]
         : [],
   },
   topics: {
