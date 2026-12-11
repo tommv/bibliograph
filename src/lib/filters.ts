@@ -90,6 +90,7 @@ export async function getFilteredGraph(
 
     const work = works[workIndex];
     if ((work.cited_by_count || 0) >= filters.openAlex.records) {
+      allVisibleFields.add("openAlex::records");
       const [workNode] = graph.mergeNode(`records::${work.id}`, {
         label: work.display_name,
         dataType: "records",

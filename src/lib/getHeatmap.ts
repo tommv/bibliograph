@@ -231,3 +231,169 @@ export function getHeatmap(inputGraph: Graph, settings: Settings): string {
 
   return canvas.toDataURL();
 }
+
+export interface HeatmapLayer {
+  canvas: HTMLCanvasElement;
+  bounds: {
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+  };
+}
+
+/**
+ * Pre-renders a quantized grayscale heatmap of `refs` nodes onto an offscreen canvas
+ * in graph coordinate space, so it can be drawn behind Sigma via `graphToViewport`
+ * with exact alignment at 60fps during pan and zoom.
+ */
+export function renderHeatmapLayer(
+  graph: Graph,
+  {
+    maxDimension = 768,
+    quantizationColors = 8,
+    min255Color = 255,
+    max255Color = 160,
+    spreadRadiusRatio = 0.05,
+  }: {
+    maxDimension?: number;
+    quantizationColors?: number;
+    min255Color?: number;
+    max255Color?: number;
+    spreadRadiusRatio?: number;
+  } = {},
+): HeatmapLayer | null {
+  const refPoints: { x: number; y: number }[] = [];
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+
+  graph.forEachNode((_, attrs) => {
+    if (
+      attrs.dataType === "refs" &&
+      typeof attrs.x === "number" &&
+      typeof attrs.y === "number" &&
+      isFinite(attrs.x) &&
+      isFinite(attrs.y)
+    ) {
+      refPoints.push({ x: attrs.x, y: attrs.y });
+      if (attrs.x < minX) minX = attrs.x;
+      if (attrs.x > maxX) maxX = attrs.x;
+      if (attrs.y < minY) minY = attrs.y;
+      if (attrs.y > maxY) maxY = attrs.y;
+    }
+  });
+
+  if (refPoints.length === 0) return null;
+
+  const rawSpan = Math.max(maxX - minX, maxY - minY) || 1;
+  const spreadRadiusGraph = rawSpan * spreadRadiusRatio;
+  const bounds = {
+    minX: minX - spreadRadiusGraph,
+    maxX: maxX + spreadRadiusGraph,
+    minY: minY - spreadRadiusGraph,
+    maxY: maxY + spreadRadiusGraph,
+  };
+
+  const boundsWidth = bounds.maxX - bounds.minX;
+  const boundsHeight = bounds.maxY - bounds.minY;
+  const scale = maxDimension / Math.max(boundsWidth, boundsHeight);
+  const width = Math.max(1, Math.round(boundsWidth * scale));
+  const height = Math.max(1, Math.round(boundsHeight * scale));
+  const spreadRadiusPx = Math.max(1, spreadRadiusGraph * scale);
+
+  // Bin points onto integer pixel cells so co-located refs stamp the kernel once:
+  const cellCounts = new Uint32Array(width * height);
+  const occupiedIndices: number[] = [];
+  const xScale = (width - 1) / boundsWidth;
+  const yScale = (height - 1) / boundsHeight;
+  for (let p = 0; p < refPoints.length; p++) {
+    const px = Math.min(width - 1, Math.max(0, Math.round((refPoints[p].x - bounds.minX) * xScale)));
+    const py = Math.min(height - 1, Math.max(0, Math.round((bounds.maxY - refPoints[p].y) * yScale)));
+    const idx = py * width + px;
+    if (cellCounts[idx] === 0) occupiedIndices.push(idx);
+    cellCounts[idx]++;
+  }
+
+  // Precompute the circular cone kernel and per-row horizontal spans once (no Math.sqrt in stamp loop):
+  const rCeil = Math.ceil(spreadRadiusPx);
+  const kernelSize = 2 * rCeil + 1;
+  const kernel = new Float32Array(kernelSize * kernelSize);
+  const rowXStart = new Int32Array(kernelSize);
+  const rowXEnd = new Int32Array(kernelSize);
+  const rSq = spreadRadiusPx * spreadRadiusPx;
+
+  for (let ky = -rCeil; ky <= rCeil; ky++) {
+    const rowIdx = ky + rCeil;
+    let firstX = rCeil + 1;
+    let lastX = -rCeil - 1;
+    for (let kx = -rCeil; kx <= rCeil; kx++) {
+      const dSq = kx * kx + ky * ky;
+      if (dSq < rSq) {
+        kernel[rowIdx * kernelSize + (kx + rCeil)] = 1 - Math.sqrt(dSq) / spreadRadiusPx;
+        if (kx < firstX) firstX = kx;
+        if (kx > lastX) lastX = kx;
+      }
+    }
+    rowXStart[rowIdx] = firstX;
+    rowXEnd[rowIdx] = lastX;
+  }
+
+  const pixelValues = new Float32Array(width * height);
+  for (let i = 0; i < occupiedIndices.length; i++) {
+    const cellIdx = occupiedIndices[i];
+    const weight = cellCounts[cellIdx];
+    const cy = Math.floor(cellIdx / width);
+    const cx = cellIdx - cy * width;
+
+    const kyMin = Math.max(-rCeil, -cy);
+    const kyMax = Math.min(rCeil, height - 1 - cy);
+    for (let ky = kyMin; ky <= kyMax; ky++) {
+      const kRowIdx = ky + rCeil;
+      const kxMin = Math.max(rowXStart[kRowIdx], -cx);
+      const kxMax = Math.min(rowXEnd[kRowIdx], width - 1 - cx);
+      if (kxMin > kxMax) continue;
+
+      const destRowOffset = (cy + ky) * width + cx;
+      const kernelRowOffset = kRowIdx * kernelSize + rCeil;
+      for (let kx = kxMin; kx <= kxMax; kx++) {
+        pixelValues[destRowOffset + kx] += weight * kernel[kernelRowOffset + kx];
+      }
+    }
+  }
+
+  let maxValue = 0;
+  for (let i = 0; i < pixelValues.length; i++) {
+    if (pixelValues[i] > maxValue) maxValue = pixelValues[i];
+  }
+  if (maxValue <= 0) return null;
+
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+
+  const imageData = ctx.createImageData(width, height);
+  const pixels = imageData.data;
+  const steps = Math.max(1, quantizationColors - 1);
+
+  for (let i = 0; i < pixelValues.length; i++) {
+    const raw = pixelValues[i] / maxValue;
+    const value = Math.round(steps * raw) / steps;
+    const idx = i * 4;
+    if (value <= 0) {
+      pixels[idx + 3] = 0;
+    } else {
+      const shade = Math.round((max255Color - min255Color) * value + min255Color);
+      pixels[idx] = shade;
+      pixels[idx + 1] = shade;
+      pixels[idx + 2] = shade;
+      pixels[idx + 3] = 255;
+    }
+  }
+
+  ctx.putImageData(imageData, 0, 0);
+  return { canvas, bounds };
+}

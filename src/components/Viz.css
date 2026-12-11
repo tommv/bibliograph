@@ -11,12 +11,45 @@
 .Viz .features {
   margin: 30px 30px 0;
   display: flex;
+  align-items: center;
+  flex-wrap: wrap;
 }
+
 .Viz .features > *:not(:last-child) {
   margin-right: 0.5em;
 }
+
+.Viz .features .export-checkboxes {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75em;
+  margin-right: 0.75em;
+}
+
+.Viz .features .export-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3em;
+  cursor: pointer;
+  user-select: none;
+  margin: 0;
+}
+
+.Viz .features .export-checkbox input[type="checkbox"] {
+  margin: 0;
+  cursor: pointer;
+}
+
 .Viz .features .right {
   margin-left: auto;
+}
+
+.Viz .features a.btn {
+  color: inherit;
+  text-decoration: none;
+  border-width: 2px;
+  line-height: normal;
 }
 
 .Viz .sigma-wrapper {
@@ -26,13 +59,32 @@
   border: 1px solid #bdbdbd;
   box-sizing: border-box;
 }
+
+.Viz .heatmap-canvas {
+  width: 100%;
+  height: 100%;
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  margin: 0;
+}
+
 .Viz .sigma-container {
   width: 100%;
   height: 100%;
   position: absolute;
 }
+
 .Viz .sigma-container canvas {
   margin: 0;
+}
+
+.Viz .sigma-container canvas.grid-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
 }
 
 .Viz .controls {
@@ -43,14 +95,63 @@
   flex-direction: column;
   margin: 0;
 }
+
 .Viz .controls > * {
   margin: 0 0 10px;
   z-index: 1;
 }
+
 .Viz .controls .btn-wrapper {
+  position: relative;
   background: white;
   font-size: 1.6em;
 }
+
+.Viz .controls .btn-wrapper[data-tooltip]::after {
+  content: attr(data-tooltip);
+  position: absolute;
+  right: calc(100% + 10px);
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 5px 9px;
+  border-radius: 4px;
+  background: rgba(30, 30, 30, 0.92);
+  color: white;
+  font-size: 12px;
+  line-height: 1.2;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+  z-index: 10;
+}
+
+.Viz .controls .btn-wrapper[data-tooltip]::before {
+  content: "";
+  position: absolute;
+  right: calc(100% + 4px);
+  top: 50%;
+  transform: translateY(-50%);
+  border: 5px solid transparent;
+  border-left-color: rgba(30, 30, 30, 0.92);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+  z-index: 10;
+}
+
+.Viz .controls .btn-wrapper:hover,
+.Viz .controls .btn-wrapper:focus-within {
+  z-index: 2;
+}
+
+.Viz .controls .btn-wrapper:hover::after,
+.Viz .controls .btn-wrapper:hover::before,
+.Viz .controls .btn-wrapper:focus-within::after,
+.Viz .controls .btn-wrapper:focus-within::before {
+  opacity: 1;
+}
+
 .Viz .controls .btn {
   padding: 0.8em;
   width: 3em;
@@ -58,17 +159,85 @@
   text-align: center;
 }
 
-.Viz .caption {
-  text-align: right;
+.Viz .footer {
   margin: 0 30px 30px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.5em;
+  flex-wrap: wrap;
 }
+
+.Viz .label-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35em;
+}
+
+.Viz .label-control {
+  display: flex;
+  align-items: center;
+  gap: 0.6em;
+  white-space: nowrap;
+}
+
+.Viz .label-control label {
+  min-width: 6.5em;
+}
+
+.Viz .label-control input[type="range"] {
+  width: 180px;
+  cursor: pointer;
+}
+
+.Viz .label-control .label-control-value {
+  min-width: 3em;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.Viz .caption {
+  flex: 1 1 300px;
+  text-align: right;
+  margin-left: auto;
+  line-height: 1.5;
+}
+
 .Viz .caption > span {
   margin-left: 1em;
 }
+
+.Viz .caption .caption-item {
+  display: inline-block;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+}
+
+.Viz .caption .caption-details {
+  font-size: 0.78em;
+  color: #555;
+}
+
+.Viz .caption .caption-item.is-hidden {
+  opacity: 0.3;
+}
+
 .Viz .caption .color-disc {
   display: inline-block;
+  box-sizing: border-box;
   height: 1em;
   width: 1em;
   border-radius: 1em;
   vertical-align: sub;
+}
+
+.Viz .caption .color-disc.has-border {
+  border: 1px solid #000;
+}
+
+.Viz .caption .caption-hint {
+  font-size: 0.8em;
+  margin-top: 0.25em;
+  text-align: right;
 }

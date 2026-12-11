@@ -1,3 +1,23 @@
+.Home.c {
+  width: 90%;
+  max-width: none;
+  box-sizing: border-box;
+}
+
+.Home .intro {
+  font-size: 0.9em;
+  line-height: 1.5;
+}
+
+.Home .intro p:first-child {
+  margin-bottom: 0;
+}
+
+.Home .intro ol {
+  margin-top: 0;
+  margin-bottom: 1em;
+}
+
 .Home .dropzone {
   height: 300px;
   display: flex;
@@ -19,16 +39,21 @@
   align-items: baseline;
   margin: 0.5em 0;
 }
+
 .Home .flex-row.center {
   justify-content: center;
 }
+
 .Home .flex-row > * {
   margin: 0 0.4em;
 }
 
 iframe {
+  display: block;
+  box-sizing: border-box;
   outline: none;
   border: 1px solid #bdbdbd;
+  margin-bottom: 0.5em;
 }
 
 .files-list {
@@ -37,17 +62,67 @@ iframe {
   width: 80%;
   justify-content: center;
 }
+
 .files-list span {
   margin: 0 5px;
 }
+
 .logo {
   height: 80px;
   max-width: 250px;
   margin: 0 10px;
 }
+
 .Home .flex-row .logos {
   margin-top: 10px;
 }
+
+.Home .row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.8fr) minmax(0, 1fr);
+  column-gap: 2em;
+  border-spacing: 0;
+}
+
+.Home .col {
+  display: block;
+  width: auto;
+  vertical-align: top;
+}
+
+.Home .row .col:last-child {
+  text-align: left;
+}
+
+.Home .query-note {
+  margin: 0.2em 0 0.4em;
+  font-size: 0.85em;
+  line-height: 1.35;
+  color: #555;
+}
+
+.Home #query-url {
+  flex-grow: 1;
+  width: 100%;
+  margin: 0;
+  box-sizing: border-box;
+  font-family: Nunito, sans-serif;
+  font-size: 0.82em;
+  line-height: 1.35;
+  resize: vertical;
+}
+
+.Home #file-upload {
+  margin-top: 0.5em;
+  max-width: 100%;
+}
+
+.Home .btn.primary {
+  font-size: 0.95em;
+  padding: 0.8em 1.8em;
+  margin-top: 0.25em;
+}
+
 .Home hr {
   margin-top: 40px;
 }
